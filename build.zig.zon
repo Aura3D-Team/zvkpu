@@ -1,0 +1,23 @@
+.{
+    .name = .zvkpu,
+    .version = "0.0.0",
+    .fingerprint = 0x70c628b7845ba3aa, // Changing this has security and trust implications.
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .vulkan_zig = .{
+            .url = "git+https://github.com/Snektron/vulkan-zig?ref=zig-0.17-compat#5fdcec267c5fdfdb7d3618d5db0475372b17d3d1",
+            .hash = "vulkan-0.0.0-r7Ytx_uJAwBcp9ZoGQHwEQ0OWIfSErGulcgjKI8lZRPS",
+        },
+        .vulkan_headers = .{
+            .url = "git+https://github.com/KhronosGroup/Vulkan-Headers?ref=v1.4.370#ca4ece43971296ea761ab4d80425b2bdc142db71",
+            .hash = "N-V-__8AAPYfjALsVauDq4SqQUrPSJj-ugzy8o4c2YdPO15G",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "LICENSE",
+        "README.md",
+    },
+}
