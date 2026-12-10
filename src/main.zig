@@ -1,3 +1,14 @@
+//! Scratch executable (`zig build run`): try the library here while it grows. It stays thin and headless.
+//!
+//! Good contents, in order
+//! 1. Load Vulkan, list the adapters and print `Capabilities` for each. A small `vulkaninfo`.
+//! 2. Create a device and print the limits you care about.
+//! 3. Run the compute shader from `tests/headless_compute.zig` and print the result.
+//!
+//! Anything with a window belongs to the Aura3D examples, because zvkpu knows nothing about windows.
+//!
+//! The code below is the `zig init` sample. Replace it when `Loader.zig` works.
+
 const std = @import("std");
 const Io = std.Io;
 

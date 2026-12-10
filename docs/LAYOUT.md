@@ -2,6 +2,8 @@
 
 This doc sets the direction for how code inside zvkpu is organized. It is a map, not an implementation. Names follow [PROJECT_STANDARDS.md](../PROJECT_STANDARDS.md): `PascalCase.zig` is a type, `snake_case.zig` is a namespace.
 
+Every file in the tree below already exists. It holds only comments: what belongs in it, the current way to do it, common mistakes, useful libraries and official links. Read a file's notes, then write the code under them. `root.zig` and `main.zig` also keep the `zig init` sample until real code replaces it.
+
 ## What the setup gives you
 
 | Piece | Where | Notes |
@@ -15,6 +17,8 @@ This doc sets the direction for how code inside zvkpu is organized. It is a map,
 
 Nothing links against `libvulkan` at build time. zvkpu loads it at runtime (`libvulkan.so.1` / `vulkan-1.dll` / `libvulkan.so` on Android). That keeps the library window-agnostic and cross-compilable.
 
+Loading at runtime still needs libc on Linux. Without it `std.DynLib` uses Zig's own ELF loader and fails with `error.FileNotFound`, even when `libvulkan.so.1` is installed. `build.zig` does not set `.link_libc = true` yet: add it when you write `Loader.zig`.
+
 ### vulkan-zig in one paragraph
 
 vulkan-zig gives three levels of bindings:
@@ -25,7 +29,29 @@ vulkan-zig gives three levels of bindings:
 
 Keep the wrapper in stable memory and hand out proxies. Wrapper pointers stay out of the hot structs on purpose, because LLVM optimizes them better as a separate pointer.
 
+Names lose their prefix: `VK_EXT_debug_utils` is `vk.instance_extensions.ext_debug_utils`, and flags are packed structs without `_BIT`, as in `.{ .compute_shader = true }`. The notes in the files use the C names, because that is what the Vulkan documentation uses.
+
 Re-export the bindings from `root.zig` (`pub const vk = @import("vulkan");`). Then zender and the examples use the same `vk` types as zvkpu does, and `gpu.native()` stays honest.
+
+## Which Vulkan features, and what to fall back to
+
+Vulkan 1.4 is the current version, and Khronos has said there is no 1.5 in 2026. The modern tier requires 1.3 and uses newer features when the device has them.
+
+| Area | Baseline (always there) | Newer, used when available | Replaces in the old C++ |
+|---|---|---|---|
+| Passes | dynamic rendering | | `VkRenderPass`, `VkFramebuffer` |
+| Barriers | synchronization2, global memory barriers | `VK_KHR_unified_image_layouts`: images stay in GENERAL | `vkCmdPipelineBarrier` and layout tracking |
+| Waiting | timeline semaphores | `VK_KHR_internally_synchronized_queues` | one fence per frame |
+| Buffers in shaders | buffer device address | `VK_KHR_device_address_commands` | uniform buffer descriptors |
+| Textures in shaders | descriptor indexing, one large set | `VK_EXT_descriptor_heap` | already bindless: one global texture set |
+| Per-draw data | one push constant: the root pointer | `vkCmdPushDataEXT`, with the descriptor heap | bound buffers and sets |
+| Shader objects | `VkShaderModule` | 1.4 / maintenance5: pass SPIR-V directly | |
+| Draws | indirect count | `VK_EXT_mesh_shader`, `VK_EXT_device_generated_commands` | one call per object |
+| Presenting | one semaphore per swapchain image | `VK_KHR_swapchain_maintenance1`, `present_wait2`, `VK_EXT_present_timing` | |
+| Uploads | upload buffer + copy | host image copy | |
+| Rays | | `VK_KHR_ray_query` first, ray tracing pipeline later | |
+
+Two things to expect soon: `VK_KHR_descriptor_heap` and `VK_KHR_shader_object`. Khronos announced both as in progress at SIGGRAPH 2026, and neither is in the pinned registry. Avoid `VK_EXT_descriptor_buffer`: the registry marks it as deprecated by `VK_EXT_descriptor_heap`.
 
 ## Proposed tree
 
@@ -49,16 +75,17 @@ src/
 
   descriptor.zig        # re-exports descriptor/
   descriptor/
-    Heap.zig            # bindless texture/sampler heap: descriptor heap ext or indexing fallback
+    Heap.zig            # texture and sampler tables: descriptor heap ext, or indexing fallback
 
   Shader.zig            # SPIR-V module (bytes come from the caller, via @embedFile in tests)
   pipeline.zig          # re-exports pipeline/
   pipeline/
-    Layout.zig          # one push-constant root pointer per draw, plus the heap layout
+    Layout.zig          # the root pointer per draw: push data, or push constants + one shared layout
     Graphics.zig        # dynamic rendering, no VkRenderPass
     Compute.zig
     Mesh.zig            # optional: mesh shaders
     RayTracing.zig      # optional
+    Cache.zig           # compiled pipelines between runs, bytes in and out
 
   CommandPool.zig
   CommandBuffer.zig     # recording helpers on vk.CommandBufferProxy
@@ -72,7 +99,11 @@ src/
   Profiler.zig          # timestamp query pools, per-frame scopes
   debug.zig             # namespace: object names, labels, messenger callback → std.log
 
-tests/                  # need a GPU: instance/device bring-up, headless compute
+tests/                  # need a GPU
+  bring_up.zig          # instance, adapters, device
+  headless_compute.zig  # writes through a GPU pointer and reads it back
+  shaders/
+    write_address.slang
 ```
 
 This is a starting map. Add files when the code asks for them, and keep nesting at two levels.
@@ -88,7 +119,7 @@ Loader
             └─ Device ── Queue
                  ├─ memory (Heap → Buffer, Image)
                  ├─ descriptor.Heap
-                 ├─ Shader → pipeline (Layout → Graphics / Compute / Mesh / RayTracing)
+                 ├─ Shader → pipeline (Layout, Cache → Graphics / Compute / Mesh / RayTracing)
                  ├─ CommandPool → CommandBuffer ── sync
                  ├─ rt.AccelerationStructure
                  ├─ Profiler
@@ -124,11 +155,57 @@ The Vulkan loader and drivers are already installed. For development, also insta
 |---|---|---|
 | Validation layers | `vulkan-validationlayers` | `VK_LAYER_KHRONOS_validation` |
 | `vulkaninfo` | `vulkan-tools` | check what the GPU exposes |
-| Shader compiler | `glslc` (or Slang's `slangc`) | GLSL/Slang → SPIR-V |
+| Shader compiler | `slangc`, from [Slang releases](https://github.com/shader-slang/slang/releases) | Slang → SPIR-V, with GPU pointers and descriptor heap support |
 | SPIR-V tools | `spirv-tools` | `spirv-val`, `spirv-dis` |
 
 ```sh
-sudo apt install vulkan-validationlayers vulkan-tools glslc spirv-tools
+sudo apt install vulkan-validationlayers vulkan-tools spirv-tools
 ```
 
 Lavapipe (`lvp_icd.json`, a CPU Vulkan driver) is installed, so CI or a GPU-less machine can still run `tests/`. Select it with `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`.
+
+Packaged validation layers can be older than the registry pinned here. If they do not know a new extension, use the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) or build them from source.
+
+## Libraries and tools
+
+Checked in December 2026. "Zig" is the version the package itself declares. Only vulkan-zig was built here, so test the others before you depend on them.
+
+| Library | License | Zig | Use it for |
+|---|---|---|---|
+| [vulkan-zig](https://github.com/Snektron/vulkan-zig) | MIT | 0.17 branch | the bindings, already set up |
+| [zslang](https://github.com/zig-gamedev/zslang) | see repository | 0.17.0 | Slang compiler with bindings; work in progress. `slangc` as a build step also works |
+| [zig-offset-allocator](https://github.com/FarhollowGames/zig-offset-allocator) | MIT | 0.17.1 | compare with your own `memory/Heap.zig`; very new |
+| [RenderDoc](https://renderdoc.org) | MIT | | capture and inspect a frame |
+
+To read, not to depend on:
+
+- [OffsetAllocator](https://github.com/sebbbi/OffsetAllocator): the model for `memory/Heap.zig`. It replaces Vulkan Memory Allocator from the C++ version.
+- [NoGraphicsAPI](https://github.com/sebbbi/NoGraphicsAPI) and its [Zig 0.17 port](https://github.com/traeak/zig-nographicsapi): the same design as the modern tier, on descriptor heaps and address commands.
+- [Vulkan Samples](https://github.com/KhronosGroup/Vulkan-Samples): one example per feature, from Khronos.
+
+## Where the C++ code goes
+
+Old paths are relative to `engine/include/aura/Renderer/Vulkan/` in the C++ Aura3D repository. Use them to remember what was needed, not how to write it: that code uses render passes, the first synchronization API and descriptor sets for uniform buffers. Its global texture set is the one idea to keep: it is the fallback path of `descriptor/Heap.zig`. Delete this section when the migration ends.
+
+| C++ | Zig |
+|---|---|
+| `VkLoader` | `Loader.zig` |
+| `VkInstanceManager`, `VkDebugger` | `Instance.zig`, `debug.zig` |
+| `VkDeviceManager` | `Adapter.zig`, `Capabilities.zig`, `Device.zig` |
+| `VkQueueManager` | `Queue.zig` |
+| `VulkanMemoryManager` (VMA) | `memory/Heap.zig` |
+| `VkBufferManager`, `VkVertexBufferManager`, `VkIndexBufferManager`, `VkUniformBufferManager` | `memory/Buffer.zig`: one type, because every buffer is a pointer |
+| `VkTextureManager`, `VkImageViewsManager` | `memory/Image.zig` |
+| `VkDescriptorManager` | `descriptor/Heap.zig` |
+| `VkRenderPassManager`, `VkFrameBuffersManager` | gone: dynamic rendering |
+| `VkGraphicsPipelineManager`, `VkPipelineManager` | `pipeline/Graphics.zig`, `pipeline/Layout.zig` |
+| `VulkanCompute.cpp` | `pipeline/Compute.zig` |
+| `VkPipelineCacheFile` | `pipeline/Cache.zig`; the file I/O moves to the app |
+| `ShaderManager`, `ShaderSpirvExtractor` | `Shader.zig` |
+| `VkCommandManager` | `CommandPool.zig` |
+| `VkCommandRecordingContext` | `CommandBuffer.zig` |
+| `VkRenderSyncManager` | `sync.zig`, `Queue.zig` |
+| `VkSwapChainManager` | `Swapchain.zig` |
+| `VkSurfaceManager` | zender's `backend/Zvkpu.zig` |
+| `VkTimestampQuery` | `Profiler.zig` |
+| `VulkanRenderer`, `VulkanBatch.cpp`, `VulkanRenderTarget.cpp` | zender and the Aura3D framework |
