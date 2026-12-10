@@ -15,9 +15,9 @@ Every file in the tree below already exists. It holds only comments: what belong
 | Scratch executable | `src/main.zig` | `zig build run` (pass arguments after `--`) |
 | Tests | `zig build test` | runs the tests of both the module and the executable |
 
-Nothing links against `libvulkan` at build time. zvkpu loads it at runtime (`libvulkan.so.1` / `vulkan-1.dll` / `libvulkan.so` on Android). That keeps the library window-agnostic and cross-compilable.
+Nothing links against `libvulkan` at build time. zvkpu loads it at runtime (`libvulkan.so.1`, or `libvulkan.so` on Android; Windows is not supported yet). That keeps the library window-agnostic and cross-compilable.
 
-Loading at runtime still needs libc on Linux. Without it `std.DynLib` uses Zig's own ELF loader and fails with `error.FileNotFound`, even when `libvulkan.so.1` is installed. `build.zig` does not set `.link_libc = true` yet: add it when you write `Loader.zig`.
+Loading at runtime still needs libc on Linux. Without it `std.DynLib` uses Zig's own ELF loader and fails with `error.FileNotFound`, even when `libvulkan.so.1` is installed. That is why `build.zig` sets `.link_libc = true` on the module.
 
 ### vulkan-zig in one paragraph
 

@@ -16,6 +16,8 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
+        // std.DynLib needs libc to open libvulkan on Linux. See src/Loader.zig.
+        .link_libc = true,
         .imports = &.{
             .{ .name = "vulkan", .module = vulkan },
         },

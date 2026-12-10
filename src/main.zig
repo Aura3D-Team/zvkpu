@@ -6,77 +6,30 @@
 //! 3. Run the compute shader from `tests/headless_compute.zig` and print the result.
 //!
 //! Anything with a window belongs to the Aura3D examples, because zvkpu knows nothing about windows.
-//!
-//! The code below is the `zig init` sample. Replace it when `Loader.zig` works.
 
 const std = @import("std");
-const Io = std.Io;
 
 const zvkpu = @import("zvkpu");
 
 pub fn main(init: std.process.Init) !void {
-    // Prints to stderr, unbuffered, ignoring potential errors.
-    std.debug.print("All your {s} are belong to us.\n", .{"codebase"});
+    const gpa = init.gpa;
 
-    // This is appropriate for anything that lives as long as the process.
-    const arena: std.mem.Allocator = init.arena.allocator();
+    var loader: zvkpu.Loader = try .init();
+    defer loader.deinit();
 
-    // Accessing command line arguments:
-    const args = try init.minimal.args.toSlice(arena);
-    for (args) |arg| {
-        std.log.info("arg: {s}", .{arg});
+    var instance: zvkpu.Instance = try .init(gpa, &loader, .{ .app_name = "zvkpu scratch" });
+    defer instance.deinit();
+    std.log.info("enabled: {any}", .{instance.enabled});
+
+    // TODO(ArthurRL): replace with `Adapter` when it has code.
+    const vki = instance.proxy();
+    const devices = try vki.enumeratePhysicalDevicesAlloc(gpa);
+    defer gpa.free(devices);
+    for (devices) |device| {
+        const properties = vki.getPhysicalDeviceProperties(device);
+        const version: zvkpu.vk.Version = @bitCast(properties.api_version);
+        std.log.info("{s}: Vulkan {d}.{d}.{d}", .{
+            std.mem.sliceTo(&properties.device_name, 0), version.major, version.minor, version.patch,
+        });
     }
-
-    // In order to do I/O operations need an `Io` instance.
-    const io = init.io;
-
-    // Stdout is for the actual output of your application, for example if you
-    // are implementing gzip, then only the compressed bytes should be sent to
-    // stdout, not any debugging messages.
-    var stdout_buffer: [1024]u8 = undefined;
-    var stdout_file_writer: Io.File.Writer = .init(.stdout(), io, &stdout_buffer);
-    const stdout_writer = &stdout_file_writer.interface;
-
-    try zvkpu.printAnotherMessage(stdout_writer);
-
-    try stdout_writer.flush(); // Don't forget to flush!
-}
-
-test "simple test" {
-    const gpa = std.testing.allocator;
-    var list: std.ArrayList(i32) = .empty;
-    defer list.deinit(gpa); // Try commenting this out and see if zig detects the memory leak!
-    try list.append(gpa, 42);
-    try std.testing.expectEqual(@as(i32, 42), list.pop());
-}
-
-test "fuzz example" {
-    try std.testing.fuzz({}, testOne, .{});
-}
-
-fn testOne(context: void, smith: *std.testing.Smith) !void {
-    _ = context;
-    // Try command `zig build test --fuzz -Doptimize=ReleaseFast` to see if it manages to fail this test case!
-
-    const gpa = std.testing.allocator;
-    var list: std.ArrayList(u8) = .empty;
-    defer list.deinit(gpa);
-    while (!smith.eos()) switch (smith.value(enum { add_data, dup_data })) {
-        .add_data => {
-            const slice = try list.addManyAsSlice(gpa, smith.value(u4));
-            smith.bytes(slice);
-        },
-        .dup_data => {
-            if (list.items.len == 0) continue;
-            if (list.items.len > std.math.maxInt(u32)) return error.SkipZigTest;
-            const len = smith.valueRangeAtMost(u32, 1, @min(32, list.items.len));
-            const off = smith.valueRangeAtMost(u32, 0, @intCast(list.items.len - len));
-            try list.appendSlice(gpa, list.items[off..][0..len]);
-            try std.testing.expectEqualSlices(
-                u8,
-                list.items[off..][0..len],
-                list.items[list.items.len - len ..],
-            );
-        },
-    };
 }

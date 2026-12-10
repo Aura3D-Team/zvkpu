@@ -8,26 +8,20 @@
 //!
 //! What does not belong here: logic. Add each re-export when its file has real code.
 //!
-//! The functions below are the `zig init` sample. Delete them with the first real re-export.
-//!
 //! Links
 //! - Map of the project: docs/LAYOUT.md
 //! - Vulkan documentation home: https://docs.vulkan.org
 //! - Zig language reference: https://ziglang.org/documentation/0.17.0/
+
 const std = @import("std");
-const Io = std.Io;
 
-/// This is a documentation comment to explain the `printAnotherMessage` function below.
-///
-/// Accepting an `Io.Writer` instance is a handy way to write reusable code.
-pub fn printAnotherMessage(writer: *Io.Writer) Io.Writer.Error!void {
-    try writer.print("Run `zig build test` to run the tests.\n", .{});
-}
+/// The Vulkan bindings. Use these, so your `vk` types are the same as zvkpu's.
+pub const vk = @import("vulkan");
 
-pub fn add(a: i32, b: i32) i32 {
-    return a + b;
-}
+pub const Loader = @import("Loader.zig");
+pub const Instance = @import("Instance.zig");
+pub const debug = @import("debug.zig");
 
-test "basic add functionality" {
-    try std.testing.expect(add(3, 7) == 10);
+test {
+    std.testing.refAllDecls(@This());
 }
