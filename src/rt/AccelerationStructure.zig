@@ -20,6 +20,9 @@
 //!
 //! Optional: VK_KHR_ray_tracing_position_fetch reads triangle positions straight from the structure.
 //!
+//! In Aura3D (C++ 0.13)
+//! - Nothing in Aura3D. New ground.
+//!
 //! Tools
 //! - std: `extern struct` with a comptime size check for `vk.AccelerationStructureInstanceKHR` data (64 bytes).
 //! - RenderDoc and Nsight Graphics can both display the built tree.

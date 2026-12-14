@@ -25,6 +25,15 @@
 //! - Keep index 0 as a visible "missing texture". Bugs then show up as magenta instead of a lost device.
 //! - Skip VK_EXT_descriptor_buffer. The registry marks it as deprecated by VK_EXT_descriptor_heap.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkDescriptors/` (`VkBindlessTable`): path 2 above, already. One set
+//!   with `PARTIALLY_BOUND | UPDATE_AFTER_BIND`, `kBindlessTextures` slots, indexed from a push constant.
+//! - Slot 1 holds a white texture, and every texture that is missing, invalid or past the table falls back to it
+//!   (`GpuRenderer::_colour`). That kept bad handles from becoming device losses. Magenta, as suggested above, is
+//!   better for spotting them.
+//! - Bug fixed in 0.13: when a material's map was replaced by white, its "has normal map" flag stayed set, and the
+//!   shader read white as a normal. Clear the flag wherever a fallback is substituted.
+//!
 //! Tools
 //! - std: `std.bit_set.Dynamic` as the free list (`toggleFirstSet` takes the first free index), `std.Deque` for indices waiting
 //!   for the GPU to finish.

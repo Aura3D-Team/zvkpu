@@ -22,6 +22,16 @@
 //! - VK_KHR_descriptor_heap was announced as the follow-up to the EXT version. It is not in the pinned 1.4.370
 //!   registry. When a newer registry has it, only this file and `descriptor/Heap.zig` should change.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkDeviceManager/` checks Vulkan 1.3, dynamic rendering,
+//!   synchronization2, timeline semaphores, partially bound + update-after-bind sampled images, and room for the
+//!   bindless table. Optional: bufferDeviceAddress (VMA), samplerAnisotropy, drawIndirectFirstInstance,
+//!   VK_KHR_maintenance7.
+//! - Bug fixed in 0.13: `drawIndirectFirstInstance` was never enabled, so indirect draws with a non-zero first instance
+//!   were invalid. Neither the validation layer nor GPU-assisted validation reported it. The fix made feature selection
+//!   a pure function, `vk::chosenFeatures(supported)`, with a unit test. Do the same: make "what we enable" a function
+//!   of "what the adapter has" and test it without a GPU.
+//!
 //! Tools
 //! - std: `inline for` over `std.meta.fieldNames(Capabilities)` prints every bool without a hand-written list.
 //!

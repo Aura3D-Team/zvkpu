@@ -12,6 +12,15 @@
 //! - Avoid secondary command buffers. Dynamic rendering can split a pass across primary buffers with the
 //!   SUSPENDING / RESUMING flags.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkCommandManager/`: one pool per thread and per frame in flight, found
+//!   through a `thread_local` cache so worker threads do not meet on a mutex, and reset as a group at the start of the
+//!   frame.
+//! - On secondary command buffers, 0.13 learned this: SUSPENDING / RESUMING must be declared when each part of the pass
+//!   begins, so a pass cannot switch to them halfway. 0.13 instead records inline, and when worker threads recorded
+//!   draws it executes their secondary buffers in place, which VK_KHR_maintenance7 allows
+//!   (`VK_RENDERING_CONTENTS_INLINE_BIT_KHR`). Without maintenance7 everything goes into secondaries.
+//!
 //! Tools
 //! - std: `std.ArrayList(vk.CommandBuffer)` plus a "next free" index. Resetting is `next = 0`.
 //!

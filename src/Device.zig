@@ -17,6 +17,14 @@
 //! - Load through `vkGetDeviceProcAddr`, not the instance version. It skips the loader's extra jump on each call.
 //! - `deinit` waits for the device to be idle first. That wait does not cover presentation. See `Swapchain`.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkDeviceManager/VkDeviceManager.cpp`: builds the 1.2 + 1.3 feature
+//!   chain, adds maintenance7's struct only when the extension is listed, and warns when an optional feature is
+//!   missing.
+//! - Guard every extension struct twice: by the headers you build against (the Android NDK's headers predate
+//!   maintenance7, so 0.13 wraps it in `#ifdef VK_KHR_maintenance7`) and by the device's list at run time. In Zig, the
+//!   pinned registry removes the first problem; the second stays.
+//!
 //! Tools
 //! - std: `std.ArrayList([*:0]const u8)` for the extension names that end up enabled.
 //!

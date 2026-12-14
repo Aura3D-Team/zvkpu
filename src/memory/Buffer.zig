@@ -20,6 +20,15 @@
 //! - A GPU pointer has no bounds check. Debug builds should catch bad ones with GPU-assisted validation.
 //! - Shader-side alignment matters: with scalar layout a `float4` needs 4 bytes, with std430 it needs 16.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/src/Renderer/Vulkan/VulkanResources.cpp`: `createBuffer` makes a device-local buffer, zeroes it with
+//!   `vkCmdFillBuffer` (sized up to whole words), copies the initial bytes over it, and adds barriers. `readBuffer`
+//!   copies into a temporary host-cached buffer, then waits. Both used to be one mapped host buffer: simple, but every
+//!   GPU access crossed the bus.
+//! - Out of memory must come back as an error, not a crash: 0.13 turns a failed allocation into an invalid handle plus
+//!   a log line (`_created()`). Here that is simply `error.OutOfDeviceMemory` from `init`.
+//! - C++ has three buffer kinds (vertex, index, storage). One kind with a GPU address, as above, is the better design.
+//!
 //! Tools
 //! - std: `std.mem.bytesAsSlice` turns mapped bytes into `[]T`, `std.mem.asBytes` goes the other way.
 //!

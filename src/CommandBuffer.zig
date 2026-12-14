@@ -18,6 +18,13 @@
 //! Later and optional: VK_EXT_device_generated_commands lets the GPU also switch pipelines and push root data. Try it
 //! only after indirect count works.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkPassRecorder/`: remembers the bound pipeline, sets and buffers and
+//!   skips a call that would bind the same thing again. Cheap, and it removed many redundant binds from the scene path.
+//! - Threaded recording (`VulkanBackend::_recordSceneThreaded`, `engine/src/Renderer/Vulkan/VulkanDraw.cpp`): draws are
+//!   split into even chunks once there are at least `vulkanMinDrawsToThread`; each worker records one secondary buffer.
+//!   Below the threshold, waking the workers costs more than it saves.
+//!
 //! Tools
 //! - vulkan-zig: `vk.CommandBufferProxy` drops the `cmd` prefix: `cmd.beginRendering(...)`.
 //!

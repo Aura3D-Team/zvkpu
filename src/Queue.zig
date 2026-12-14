@@ -15,6 +15,13 @@
 //! - Batch. One submit with several command buffers costs much less than several submits.
 //! - Wait with a timeout and log when it expires. An infinite wait hides a GPU hang.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkQueueManager/` picks the family; `VkTimelineQueue/` is the clock.
+//!   Since 0.13 one timeline semaphore covers frames, uploads and deferred deletion: exactly the design above.
+//! - Lesson from 0.13: `updateBuffer()` used to wait for the queue to go idle before writing. Ordering by submission
+//!   (record the copy in the next batch, with barriers) gives the same guarantee without the CPU waiting. Reach for a
+//!   CPU wait only for readback.
+//!
 //! Tools
 //! - std: `std.Io.Mutex` for the submit lock (`std.Thread.Mutex` no longer exists in 0.17), `std.atomic.Value(u64)` for the
 //!   last submitted value.

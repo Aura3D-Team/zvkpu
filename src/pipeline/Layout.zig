@@ -18,6 +18,13 @@
 //! - Vulkan 1.3 guarantees only 128 bytes of push constants, and 1.4 guarantees 256. Push pointers, not data.
 //! - Shader and Zig must agree on the block. Declare it once as an `extern struct` and check `@sizeOf` at comptime.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkPipelines/`: one shared layout. Per-draw data goes through push
+//!   constants (transform + texture index for 2D); per-frame and per-instance data through dynamic uniform/storage
+//!   descriptor sets, one per arena block (`VulkanBackend::_blockSet`).
+//! - That block-set cache is what a root pointer replaces: the shader would receive the block's address plus an offset,
+//!   and no set would exist.
+//!
 //! Tools
 //! - std: `comptime { std.debug.assert(@sizeOf(Root) == 8); }` keeps the Zig struct and the shader block equal.
 //!

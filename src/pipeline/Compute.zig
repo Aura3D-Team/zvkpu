@@ -12,6 +12,13 @@
 //!   algorithm really needs a fixed one.
 //! - Two dispatches where the second reads the first need a barrier, even in the same command buffer.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `VulkanBackend::dispatch` in `engine/src/Renderer/Vulkan/VulkanDraw.cpp`: a barrier before (earlier copies,
+//!   kernels and draws of the same buffers) and after (to every later use) each dispatch. Correct and coarse, as
+//!   `sync.zig` recommends.
+//! - Kernels receive their buffers as storage-buffer descriptor sets, cached per buffer list. With root pointers that
+//!   cache disappears.
+//!
 //! Tools
 //! - std: `std.math.divCeil` for the workgroup count.
 //!

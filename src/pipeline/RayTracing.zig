@@ -19,6 +19,9 @@
 //! - Three alignments apply to the table: `shaderGroupHandleSize`, `shaderGroupHandleAlignment` and
 //!   `shaderGroupBaseAlignment`. Most first-time crashes come from mixing them up.
 //!
+//! In Aura3D (C++ 0.13)
+//! - Nothing in Aura3D. New ground.
+//!
 //! Tools
 //! - std: `std.mem.alignForward` for the three table alignments.
 //! - Nsight Graphics shows the binding table contents. Free, not open source, Nvidia only.

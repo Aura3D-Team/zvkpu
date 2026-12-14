@@ -18,6 +18,14 @@
 //! Next step, only when hitches show up in a real app: VK_EXT_graphics_pipeline_library compiles the halves early
 //! and links them fast.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkPipelines/`: the engine's pipelines (scene, batch, quad) are built
+//!   per pass formats (colour, depth, MSAA) on first use and kept in `gpu::EnginePipelines`, shared with WebGPU. Custom
+//!   pipelines do the same (`_variant`).
+//! - The batch and quad pipelines disable culling on purpose: 2D quads need not agree on a winding.
+//! - The quad pipeline (0.13) pulls nothing but a 24-byte instance and builds a 4-vertex triangle strip from
+//!   `vertex_index`. That is vertex pulling for the simplest case, and a good first test of the design above.
+//!
 //! Tools
 //! - std: `std.Io.Group` compiles several pipelines at once and waits for all of them.
 //! - RenderDoc: shows each pipeline's state and what every draw produced.

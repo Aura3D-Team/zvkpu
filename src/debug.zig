@@ -19,6 +19,12 @@
 //! - The callback runs inside Vulkan calls and possibly on several threads. Do not call Vulkan from it.
 //! - In tests, count the errors and fail the test when there are any.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkDebugger/` (messenger, object names) and `VkDebugMode/` (a counting
+//!   allocator for `VkAllocationCallbacks`, behind `AURA_ENABLE_DEBUG_MODE`).
+//! - The "count the errors in tests" rule above exists in 0.13 as `gpu::apiErrors()`, an atomic counter that both the
+//!   Vulkan messenger and WebGPU's uncaptured-error callback increment.
+//!
 //! Tools
 //! - std: `std.log.scoped(.zvkpu_validation)`, and `std.debug.dumpCurrentStackTrace` on errors, which shows the exact Zig line
 //!   that made the bad call.

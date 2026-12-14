@@ -23,6 +23,12 @@
 //! - Keep `undefined` as the old layout only when you do not need the contents.
 //! - Use only the synchronization2 versions. Do not mix in the old stage flags.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkBarrier/`: `recordMemoryBarrier(cmd, from, to)` with named scopes
+//!   (`kBufferUses`, `kCopyWrites`, `kVertexReads`): the coarse global barriers described above, already.
+//! - Write-after-read needs only an execution dependency (no access flags on the source), as in `copyToVertices`:
+//!   `{kVertexReads.stages, NONE}` -> copy.
+//!
 //! Tools
 //! - vulkan-zig: flags are packed structs: `.{ .compute_shader = true }`. Combine two with `.merge(...)`.
 //! - Synchronization validation is the real tool here. Keep it on while you write this file.

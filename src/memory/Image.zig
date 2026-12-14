@@ -17,6 +17,13 @@
 //!   memory on mobile. They then cost no RAM.
 //! - sRGB textures use an `_SRGB` format. Normal and roughness maps use `_UNORM`.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkTextureStore/` (sampled textures, mips, readback) and
+//!   `VkWindowAttachments/` (MSAA colour and depth). 0.13 tracks layouts by hand; unified image layouts would delete
+//!   most of that code.
+//! - Textures are uploaded through the staging batch (`VkUploadQueue`), which is submitted with the next frame, so a
+//!   texture created between frames costs no wait.
+//!
 //! Tools
 //! - std: `std.math.log2_int(u32, @max(width, height)) + 1` is the full mip count.
 //!

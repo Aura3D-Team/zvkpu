@@ -185,27 +185,40 @@ To read, not to depend on:
 
 ## Where the C++ code goes
 
-Old paths are relative to `engine/include/aura/Renderer/Vulkan/` in the C++ Aura3D repository. Use them to remember what was needed, not how to write it: that code uses render passes, the first synchronization API and descriptor sets for uniform buffers. Its global texture set is the one idea to keep: it is the fallback path of `descriptor/Heap.zig`. Delete this section when the migration ends.
+Paths are relative to `engine/include/aura/Renderer/Vulkan/` in the C++ Aura3D repository, as of 0.13. That code already uses dynamic rendering, synchronization2, one timeline semaphore and a bindless texture set; what it lacks is GPU pointers, so per-frame and per-instance data still go through descriptor sets. Each file in `src/` has an "In Aura3D (C++ 0.13)" note with the details and the bugs found there. Delete this section when the migration ends.
 
-| C++ | Zig |
+| C++ (0.13) | Zig |
 |---|---|
-| `VkLoader` | `Loader.zig` |
-| `VkInstanceManager`, `VkDebugger` | `Instance.zig`, `debug.zig` |
-| `VkDeviceManager` | `Adapter.zig`, `Capabilities.zig`, `Device.zig` |
-| `VkQueueManager` | `Queue.zig` |
-| `VulkanMemoryManager` (VMA) | `memory/Heap.zig` |
-| `VkBufferManager`, `VkVertexBufferManager`, `VkIndexBufferManager`, `VkUniformBufferManager` | `memory/Buffer.zig`: one type, because every buffer is a pointer |
-| `VkTextureManager`, `VkImageViewsManager` | `memory/Image.zig` |
-| `VkDescriptorManager` | `descriptor/Heap.zig` |
-| `VkRenderPassManager`, `VkFrameBuffersManager` | gone: dynamic rendering |
-| `VkGraphicsPipelineManager`, `VkPipelineManager` | `pipeline/Graphics.zig`, `pipeline/Layout.zig` |
-| `VulkanCompute.cpp` | `pipeline/Compute.zig` |
-| `VkPipelineCacheFile` | `pipeline/Cache.zig`; the file I/O moves to the app |
-| `ShaderManager`, `ShaderSpirvExtractor` | `Shader.zig` |
-| `VkCommandManager` | `CommandPool.zig` |
-| `VkCommandRecordingContext` | `CommandBuffer.zig` |
-| `VkRenderSyncManager` | `sync.zig`, `Queue.zig` |
-| `VkSwapChainManager` | `Swapchain.zig` |
-| `VkSurfaceManager` | zender's `backend/Zvkpu.zig` |
-| `VkTimestampQuery` | `Profiler.zig` |
-| `VulkanRenderer`, `VulkanBatch.cpp`, `VulkanRenderTarget.cpp` | zender and the Aura3D framework |
+| `VkAura/VkLoader/` (`VkSymbols.inc`) | `Loader.zig` |
+| `VkAura/VkInstanceManager/`, `VkAura/VkDebugger/`, `VkAura/VkDebugMode/` | `Instance.zig`, `debug.zig` |
+| `VkAura/VkDeviceManager/` | `Adapter.zig`, `Capabilities.zig`, `Device.zig` |
+| `VkAura/VkQueueManager/`, `VkAura/VkTimelineQueue/` | `Queue.zig` |
+| `VkAura/VkMemory/` (VMA) | `memory/Heap.zig` |
+| `VulkanResources.cpp` (`createBuffer`, `readBuffer`), `VulkanArenaBlock.h` | `memory/Buffer.zig`: one type, because every buffer is a pointer |
+| `VkAura/VkTextureStore/`, `VkAura/VkWindowAttachments/` | `memory/Image.zig` |
+| `VkAura/VkDescriptors/` (`VkBindlessTable`) | `descriptor/Heap.zig`, path 2 |
+| `VkAura/VkPipelines/` | `pipeline/Graphics.zig`, `pipeline/Layout.zig` |
+| `VulkanDraw.cpp` (`dispatch`) | `pipeline/Compute.zig` |
+| `VkAura/VkPipelineCache/` | `pipeline/Cache.zig`; the file I/O moves to the app |
+| `cmake/Shaders.cmake` (WGSL -> SPIR-V with naga, embedded) | `Shader.zig` takes the bytes; compiling is a build step |
+| `VkAura/VkCommandManager/` | `CommandPool.zig` |
+| `VkAura/VkPassRecorder/` | `CommandBuffer.zig` |
+| `VkAura/VkBarrier/`, `VkAura/VkFrameSync/` | `sync.zig`, `Queue.zig` |
+| `VkAura/VkSwapChainManager/` | `Swapchain.zig` |
+| `VkAura/VkSurfaceManager/` | zender's `surface.zig` and `backend/Zvkpu.zig` |
+| `VkAura/VkUploadQueue/` | zender's `memory/upload.zig` |
+| `VkAura/VkTimestampQuery/` | `Profiler.zig` |
+| `VulkanBackend.cpp`, `VulkanDraw.cpp` | zender's `backend/Zvkpu.zig` |
+
+## Lessons from Aura3D 0.13
+
+Bugs and measurements from the C++ version that apply here. Each one has a test in the C++ repository.
+
+1. **Test feature selection without a GPU.** `drawIndirectFirstInstance` was never enabled, and neither the validation layer nor GPU-assisted validation reported it. Make "what we enable" a pure function of "what the adapter has" and unit-test it (`Capabilities.zig`, `Device.zig`).
+2. **Choose the queue for the surface.** The queue family was picked without checking present support. An adapter that cannot reach the window must be passed over, not fail the backend (`Adapter.zig`).
+3. **Rebuild the swapchain between frames only,** never at 0x0, and recover a lost surface by making a new one (`Swapchain.zig`).
+4. **Out of memory is an error value,** not a crash (`memory/`).
+5. **Do not wait for the GPU to write a buffer.** Record the copy in the next batch with barriers; only readback waits (`Queue.zig`, `memory/Buffer.zig`).
+6. **Measure memory placement.** For streamed data, system RAM wrote 3.3x faster on the CPU but made the frame 24% slower than BAR memory (`memory/Heap.zig`).
+7. **Secondary command buffers:** suspend/resume must be declared when a pass begins; VK_KHR_maintenance7's mixed contents let a pass record inline and still execute workers' buffers (`CommandPool.zig`).
+8. **Count validation errors in tests** and fail on any (`debug.zig`).

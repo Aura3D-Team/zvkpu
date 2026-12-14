@@ -28,6 +28,12 @@
 //! Extension names come from the bindings: `vk.instance_extensions.ext_debug_utils.name`. Device ones are in
 //! `vk.device_extensions`.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkInstanceManager/` and `VkDebugger/`. The window library (libwma)
+//!   supplies the surface extensions; validation is the `renderer.vulkan.validation` setting.
+//! - `VkDebugger` counts every ERROR message into `gpu::apiErrors()`. `tests/test_gpu_backends.cpp` fails when the
+//!   count rises. Do the same here from the start: a validation error should fail a test, not scroll past.
+//!
 //! Tools
 //! - std: `std.heap.ArenaAllocator` for the temporary layer and extension lists, `std.mem.span` + `std.mem.eql` to compare
 //!   their C names.

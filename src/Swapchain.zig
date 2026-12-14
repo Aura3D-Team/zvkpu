@@ -25,6 +25,16 @@
 //!
 //! Frame pacing, optional: VK_KHR_present_wait2 limits latency, VK_EXT_present_timing schedules and measures frames.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkSwapChainManager/`, `VkSurfaceManager/` and `VkFrameSync/` (one
+//!   binary semaphore per image, as above).
+//! - 0.13 fixed three window bugs that apply here: a resize could rebuild the swapchain while a frame was being
+//!   recorded; a failed rebuild threw out of the frame loop instead of recreating the surface; and a minimized window
+//!   asked for a 0x0 swapchain (VUID-VkSwapchainCreateInfoKHR-imageExtent-01689). Rebuild only between frames, and
+//!   treat "no size" as "skip the frame".
+//! - Present modes on real drivers: the NVIDIA driver on Wayland offers no IMMEDIATE, so "uncapped" falls back to
+//!   MAILBOX. Order the fallbacks and log the one chosen.
+//!
 //! Tools
 //! - std: `std.math.clamp` fits the app's size into the surface's min and max extent.
 //!

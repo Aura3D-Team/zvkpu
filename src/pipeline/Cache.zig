@@ -13,6 +13,10 @@
 //! Newer and optional: VK_KHR_pipeline_binary gives one key and one blob per pipeline, so the app can ship and
 //! manage them one by one. Add it when the single cache becomes a problem.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkPipelineCache/`: one `VkPipelineCache`, saved and loaded by the
+//!   engine itself. The header checks described above are what to add to it.
+//!
 //! Tools
 //! - std: `std.mem.bytesToValue` reads the header from unaligned bytes. On the app's side, `std.Io.Dir.createFileAtomic` does
 //!   the temporary file and rename.

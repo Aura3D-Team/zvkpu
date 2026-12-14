@@ -6,6 +6,10 @@
 //! 3. Run the compute shader from `tests/headless_compute.zig` and print the result.
 //!
 //! Anything with a window belongs to the Aura3D examples, because zvkpu knows nothing about windows.
+//!
+//! In Aura3D (C++ 0.13)
+//! - `apps/Bench` is Aura3D's first program to port once a frame draws: 100 to 8000 quads, a fixed schedule, and a JSON
+//!   report with fps and `median_record_ms`. Matching its numbers is a clear finish line for the rewrite.
 
 const std = @import("std");
 

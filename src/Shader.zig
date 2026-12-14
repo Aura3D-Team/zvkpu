@@ -21,6 +21,14 @@
 //! - VK_EXT_shader_object removes pipelines completely, and a KHR version is in progress. Driver coverage is still
 //!   uneven, so pipelines stay the main path here. Revisit this when the KHR version ships.
 //!
+//! In Aura3D (C++ 0.13)
+//! - Aura3D writes every shader once, in WGSL (`engine/shaders/*.wgsl`). WebGPU takes it as it is; for Vulkan, naga
+//!   31.0.1 compiles it to SPIR-V at build time and `cmake/Shaders.cmake` embeds the result as a header.
+//! - If you move to Slang, keep that property: one source, compiled for both tiers (`-target spirv` and `-target
+//!   wgsl`), so the two backends cannot drift apart.
+//! - naga turns every `texture_depth_2d` into a shadow sampler. Expect differences like that from any translator, and
+//!   test each target.
+//!
 //! Tools
 //! - `slangc` as a build step is enough: `b.addSystemCommand` + `addOutputFileArg`, and `@embedFile` takes the result.
 //! - zslang (Zig 0.17): packages the Slang compiler with Zig bindings. Use it when you want hot reload, or no tool to

@@ -11,6 +11,11 @@
 //! These tests need their own step in build.zig, for example `zig build test-gpu`, so `zig build test` still works on
 //! machines without a GPU. Lavapipe, the Mesa CPU driver, can run them in CI.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `tests/test_gpu_backends.cpp` is the C++ equivalent: it runs only when `AURA_TEST_DISPLAY` names an X server
+//!   (Xvfb) and reports "skipped" (exit 77) otherwise. Keep a skip distinct from a pass, so CI without a GPU says so
+//!   instead of passing quietly.
+//!
 //! Tools
 //! - std: `std.testing.allocator` finds leaks, `std.testing.checkAllAllocationFailures` tests every `errdefer` path.
 //!

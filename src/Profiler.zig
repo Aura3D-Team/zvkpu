@@ -16,6 +16,13 @@
 //!
 //! Optional: VK_KHR_calibrated_timestamps lines GPU time up with CPU time, so both fit on one timeline.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkTimestampQuery/`: one query pool per frame, read frames later,
+//!   reported as `GpuTimingStats`. Only built with `AURA_PROFILE_FRAME`, so a normal build pays nothing.
+//! - Measuring frames on a virtual display taught one thing: on Xvfb the NVIDIA driver caps every backend near 50 fps,
+//!   and on a real screen the frame was bound by presenting (about 2000 fps for 100 or 8000 quads). Report the GPU time
+//!   and the CPU recording time apart from the frame time.
+//!
 //! Tools
 //! - std: `std.Io.Timestamp` for CPU time (`std.time.Timer` no longer exists in 0.17).
 //! - ztracy (MIT, Zig 0.17): CPU zones in the Tracy viewer. Better in the app framework than as a zvkpu dependency.

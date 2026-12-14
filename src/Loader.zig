@@ -18,6 +18,16 @@
 //!   or the extension before you call.
 //! - Keep this struct in stable memory: the proxies keep a pointer to their wrapper.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkLoader/`: the engine's own loader. `VkSymbols.inc` lists every entry
+//!   point as an X-macro, compiled with `VK_NO_PROTOTYPES`. A function missing from that list (`vkCmdFillBuffer` was)
+//!   is a compile error, not a crash.
+//! - Linux and Android both open libvulkan at run time (`AURA_VULKAN_DYNAMIC_LOADER`). On Android this is required: the
+//!   NDK's `libvulkan` stub does not export the 1.3 entry points (`vkCmdBeginRendering`...), so linking them fails.
+//!   vulkan-zig's wrappers load everything through `vkGetInstanceProcAddr`, which avoids the problem.
+//! - A machine with no loader falls through to the next backend (WebGPU, then software) instead of failing to start.
+//!   Keep `error.VulkanLoaderNotFound` distinct so zender can do the same.
+//!
 //! Tools
 //! - std: `std.DynLib` on Linux and Android.
 //!

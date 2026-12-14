@@ -9,6 +9,11 @@
 //!
 //! When this passes, these all work: memory, GPU pointers, shaders, pipelines, commands, barriers and submission.
 //!
+//! In Aura3D (C++ 0.13)
+//! - `tests/test_gpu_backends.cpp` checks buffers round-tripping, indirect arguments written by the GPU, and out of
+//!   memory returning an invalid handle, under the validation layer, with the error count unchanged at the end.
+//! - Lavapipe runs it on a machine without a GPU, but its timing says nothing about real hardware.
+//!
 //! Tools
 //! - std: `std.testing.expectEqualSlices` prints the first difference.
 //!

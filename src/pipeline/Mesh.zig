@@ -15,6 +15,10 @@
 //! - Keep the task payload small. It is copied between stages.
 //! - Build meshlets offline or at load time. That code belongs to the framework, not here.
 //!
+//! In Aura3D (C++ 0.13)
+//! - Nothing in Aura3D yet. Its scene path draws instanced meshes with frustum culling on the CPU
+//!   (`engine/src/Renderer/Gpu/GpuDraw.cpp`); this file is where that culling would move to the GPU.
+//!
 //! Tools
 //! - zmesh (MIT, Zig 0.17): meshoptimizer for Zig. For the framework and tests, not a zvkpu dependency.
 //!   https://github.com/zig-gamedev/zmesh
