@@ -1,34 +1,190 @@
 //! The `VkDevice`: the logical device every other file creates things from.
 //!
-//! Holds: the handle, a `vk.DeviceWrapper` in stable memory, the `Capabilities` that were enabled, and the queues.
-//!
-//! Build it in this order
-//! 1. Check the required list in `Capabilities`. Return `error.Vulkan13Unsupported`,
-//!    `error.BufferDeviceAddressUnsupported` or `error.DescriptorIndexingUnsupported`.
-//! 2. Pick queue families: one graphics + compute + present family, then a compute-only and a transfer-only family
-//!    if they exist.
-//! 3. Build the feature chain with `PhysicalDeviceVulkan12Features`, `...13Features`, and `...14Features` on 1.4.
-//!    Enable only what you use, never the whole struct the adapter returned.
-//! 4. `vkCreateDevice`, then `vk.DeviceWrapper.load`, then fetch the queues.
-//!
-//! Watch out
-//! - Never mix `PhysicalDeviceVulkan12Features` with the small struct of a feature it already contains, such as
-//!   `PhysicalDeviceBufferDeviceAddressFeatures`. The specification forbids it.
-//! - Load through `vkGetDeviceProcAddr`, not the instance version. It skips the loader's extra jump on each call.
-//! - `deinit` waits for the device to be idle first. That wait does not cover presentation. See `Swapchain`.
-//!
-//! In Aura3D (C++ 0.13)
-//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkDeviceManager/VkDeviceManager.cpp`: builds the 1.2 + 1.3 feature
-//!   chain, adds maintenance7's struct only when the extension is listed, and warns when an optional feature is
-//!   missing.
-//! - Guard every extension struct twice: by the headers you build against (the Android NDK's headers predate
-//!   maintenance7, so 0.13 wraps it in `#ifdef VK_KHR_maintenance7`) and by the device's list at run time. In Zig, the
-//!   pinned registry removes the first problem; the second stays.
-//!
-//! Tools
-//! - std: `std.ArrayList([*:0]const u8)` for the extension names that end up enabled.
+//! Holds: the handle, a `vk.DeviceWrapper` in stable memory, the `Capabilities` that were enabled, the queues, and a
+//! copy of the adapter's properties, so the adapter list can be freed.
 //!
 //! Links
 //! - Device creation: https://docs.vulkan.org/spec/latest/chapters/devsandqueues.html
 //! - Enabling features: https://docs.vulkan.org/guide/latest/enabling_features.html
 //! - Queues: https://docs.vulkan.org/guide/latest/queues.html
+
+const Device = @This();
+
+const std = @import("std");
+const vk = @import("vulkan");
+const Adapter = @import("Adapter.zig");
+const Capabilities = @import("Capabilities.zig");
+
+const log = std.log.scoped(.zvkpu_device);
+
+handle: vk.Device,
+/// On the heap so its address never changes: proxies point to it, and `Device` itself may be moved.
+wrapper: *vk.DeviceWrapper,
+/// The adapter it was created on.
+physical_device: vk.PhysicalDevice,
+/// For questions about the adapter, such as format support.
+instance: vk.InstanceProxy,
+/// What was enabled, not what the adapter could do. Check it before calling a function of an optional extension.
+capabilities: Capabilities,
+properties: Adapter.Properties,
+memory: vk.PhysicalDeviceMemoryProperties,
+queues: Queues,
+allocator: std.mem.Allocator,
+
+/// One queue per family. The optional ones are null when the adapter has no such family: use `graphics`, which can do
+/// the same work.
+pub const Queues = struct {
+    graphics: FamilyQueue,
+    compute: ?FamilyQueue,
+    transfer: ?FamilyQueue,
+};
+
+/// A queue and the family it belongs to. `Queue.init` turns it into something that submits work.
+pub const FamilyQueue = struct {
+    handle: vk.Queue,
+    /// Command pools need it.
+    family: u32,
+    /// How many bits of a timestamp are valid. Zero means the queue cannot write timestamps.
+    timestamp_bits: u32,
+};
+
+pub const Options = struct {
+    /// The window's surface, when there is one. The graphics queue is then able to present to it.
+    surface: vk.SurfaceKHR = .null,
+    /// The optional features to enable. Null enables all the adapter has. To try a fallback path, copy
+    /// `adapter.capabilities` and turn something off. What the adapter lacks is ignored.
+    capabilities: ?Capabilities = null,
+    /// Extensions zvkpu does not know and the app cannot run without.
+    required_extensions: []const [*:0]const u8 = &.{},
+    /// Feature structs for `required_extensions`, put at the end of the chain. Do not repeat one that is in
+    /// `Capabilities.FeatureChain`.
+    next: ?*anyopaque = null,
+};
+
+/// `error.ExtensionNotPresent` means a required extension is missing. Its name is in the log.
+pub const Error = Capabilities.Requirement.Error ||
+    std.mem.Allocator.Error ||
+    Adapter.SurfaceError ||
+    vk.InstanceWrapper.CreateDeviceError;
+
+/// Creates the device. The instance must outlive it, `adapter` does not have to. The caller owns the result and calls
+/// `deinit`.
+pub fn init(allocator: std.mem.Allocator, adapter: *const Adapter, options: Options) Error!Device {
+    if (try adapter.missingFor(options.surface)) |missing| {
+        log.warn("{s} has no {s}", .{ adapter.name(), missing.name });
+        return missing.err;
+    }
+    // `missingFor` just checked that the families exist.
+    const families = (try adapter.queueFamilies(options.surface)).?;
+
+    var wanted = options.capabilities orelse adapter.capabilities;
+    if (options.surface == .null) wanted.swapchain = false;
+    const capabilities = wanted.limitedTo(adapter.capabilities);
+
+    // Vulkan copies everything it needs during `vkCreateDevice`, so the lists die with this function.
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var extensions: std.ArrayList([*:0]const u8) = .empty;
+    try capabilities.appendExtensions(arena, &extensions);
+    try appendRequired(arena, adapter, options.required_extensions, &extensions);
+
+    const priority: f32 = 1.0;
+    var queue_infos: [3]vk.DeviceQueueCreateInfo = undefined;
+    var queue_count: u32 = 0;
+    for ([_]?u32{ families.graphics, families.compute, families.transfer }) |maybe_family| {
+        const family = maybe_family orelse continue;
+        queue_infos[queue_count] = .{
+            .queue_family_index = family,
+            .queue_count = 1,
+            .p_queue_priorities = @ptrCast(&priority),
+        };
+        queue_count += 1;
+    }
+
+    var features: Capabilities.FeatureChain = .enabling(capabilities);
+
+    // Allocated before the device exists, so that nothing after `createDevice` can fail and leak the device.
+    const wrapper = try allocator.create(vk.DeviceWrapper);
+    errdefer allocator.destroy(wrapper);
+
+    const handle = try adapter.instance.createDevice(adapter.handle, &.{
+        .p_next = features.link(capabilities, options.next),
+        .queue_create_info_count = queue_count,
+        .p_queue_create_infos = &queue_infos,
+        .enabled_extension_count = @intCast(extensions.items.len),
+        .pp_enabled_extension_names = extensions.items.ptr,
+    }, null);
+    // Every instance has `vkGetDeviceProcAddr`.
+    wrapper.* = .load(handle, adapter.instance.wrapper.dispatch.vkGetDeviceProcAddr.?);
+
+    log.info("created on {s} with {d} extensions", .{ adapter.name(), extensions.items.len });
+
+    const vkd: vk.DeviceProxy = .init(handle, wrapper);
+    return .{
+        .handle = handle,
+        .wrapper = wrapper,
+        .physical_device = adapter.handle,
+        .instance = adapter.instance,
+        .capabilities = capabilities,
+        .properties = adapter.properties,
+        .memory = adapter.memory,
+        .queues = .{
+            .graphics = getQueue(vkd, adapter, families.graphics),
+            .compute = if (families.compute) |family| getQueue(vkd, adapter, family) else null,
+            .transfer = if (families.transfer) |family| getQueue(vkd, adapter, family) else null,
+        },
+        .allocator = allocator,
+    };
+}
+
+/// Waits for the GPU, then destroys the device. Everything created from it must be destroyed first.
+pub fn deinit(self: *Device) void {
+    // A lost device also ends up here, and it still has to be destroyed.
+    self.waitIdle() catch |err| log.warn("the device did not become idle: {t}", .{err});
+    self.wrapper.destroyDevice(self.handle, null);
+    self.allocator.destroy(self.wrapper);
+    self.* = undefined;
+}
+
+/// The handle and its functions together: `device.proxy().createBuffer(...)`. Valid until `deinit`.
+pub fn proxy(self: *const Device) vk.DeviceProxy {
+    return .init(self.handle, self.wrapper);
+}
+
+/// Waits until every queue has finished. For shutdown and rebuilds, never once per frame. No other thread may submit
+/// meanwhile.
+pub fn waitIdle(self: *const Device) vk.DeviceWrapper.DeviceWaitIdleError!void {
+    return self.wrapper.deviceWaitIdle(self.handle);
+}
+
+fn getQueue(vkd: vk.DeviceProxy, adapter: *const Adapter, family: u32) FamilyQueue {
+    return .{
+        .handle = vkd.getDeviceQueue(family, 0),
+        .family = family,
+        .timestamp_bits = adapter.queue_families[family].timestamp_valid_bits,
+    };
+}
+
+/// Adds the app's extensions, each once. Logs all the missing ones before failing, so the user fixes them in one go.
+fn appendRequired(
+    arena: std.mem.Allocator,
+    adapter: *const Adapter,
+    required: []const [*:0]const u8,
+    extensions: *std.ArrayList([*:0]const u8),
+) error{ OutOfMemory, ExtensionNotPresent }!void {
+    var missing = false;
+    next: for (required) |name| {
+        for (extensions.items) |added| {
+            if (std.mem.orderZ(u8, added, name) == .eq) continue :next;
+        }
+        if (adapter.hasExtension(std.mem.span(name))) {
+            try extensions.append(arena, name);
+        } else {
+            log.warn("required device extension {s} is missing on {s}", .{ name, adapter.name() });
+            missing = true;
+        }
+    }
+    if (missing) return error.ExtensionNotPresent;
+}

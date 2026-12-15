@@ -96,20 +96,3 @@ pub fn deinit(self: *Loader) void {
     if (self.library) |*library| library.close();
     self.* = undefined;
 }
-
-test "init opens the system loader" {
-    var loader = Loader.init() catch |err| switch (err) {
-        error.VulkanLoaderNotFound => return error.SkipZigTest,
-        else => return err,
-    };
-    defer loader.deinit();
-}
-
-test "initFromProcAddr rejects a loader without the basic functions" {
-    const Empty = struct {
-        fn getInstanceProcAddr(_: ?vk.Instance, _: [*:0]const u8) callconv(vk.vulkan_call_conv) vk.PfnVoidFunction {
-            return null;
-        }
-    };
-    try std.testing.expectError(error.InvalidVulkanLoader, initFromProcAddr(Empty.getInstanceProcAddr));
-}

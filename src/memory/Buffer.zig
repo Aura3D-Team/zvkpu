@@ -9,8 +9,8 @@
 //! - Keep `handle` + `offset` as well. Without VK_KHR_device_address_commands, copies and indirect draws still need
 //!   a `VkBuffer`.
 //! - Usage flags: since the address is the interface, use one generous set for all buffers (storage, indirect,
-//!   index, transfer, shader device address). Add the acceleration structure and descriptor heap bits only where
-//!   needed.
+//!   index, transfer, shader device address, and the ray tracing ones when the device has it). `Options.usage` adds
+//!   special ones, such as the descriptor heap bit.
 //! - Offer a typed view, for example `slice(comptime T: type) []T`, for mapped memory. Use `extern struct` for data
 //!   shared with shaders, so Zig keeps the field order.
 //!
@@ -37,3 +37,59 @@
 //! - Khronos sample: https://github.com/KhronosGroup/Vulkan-Samples/tree/main/samples/extensions/buffer_device_address
 //! - Address-based commands: https://docs.vulkan.org/features/latest/features/proposals/VK_KHR_device_address_commands.html
 //! - Shader memory layouts: https://docs.vulkan.org/guide/latest/shader_memory_layout.html
+
+const Buffer = @This();
+
+const std = @import("std");
+const vk = @import("vulkan");
+const Heap = @import("Heap.zig");
+
+/// The `VkBuffer` of the whole block. Always use it together with `offset`.
+handle: vk.Buffer,
+offset: vk.DeviceSize,
+size: vk.DeviceSize,
+/// The GPU pointer. Put it in a struct that a shader reads.
+address: vk.DeviceAddress,
+/// The same memory for the CPU. Always set for `upload` and `readback`. For `gpu` it is set when the CPU can reach the
+/// memory anyway, as on integrated GPUs: write there and skip the copy.
+mapped: ?[]align(Heap.min_map_alignment) u8,
+allocation: Heap.Allocation,
+
+pub const Options = struct {
+    /// In bytes, not 0.
+    size: vk.DeviceSize,
+    kind: Heap.Kind = .gpu,
+    /// Of the offset and the address. Below 256 it makes no difference: that is the minimum.
+    alignment: vk.DeviceSize = 256,
+    /// Added to the usage all buffers have: see `Heap.buffer_usage`.
+    usage: vk.BufferUsageFlags = .{},
+};
+
+/// The contents are undefined. The caller calls `deinit` with the same heap.
+pub fn init(heap: *Heap, options: Options) Heap.Error!Buffer {
+    const allocation = try heap.allocateBuffer(options.kind, options.size, options.alignment, options.usage);
+    const block = allocation.block;
+    const start: usize = @intCast(allocation.offset);
+    return .{
+        .handle = block.buffer,
+        .offset = allocation.offset,
+        .size = options.size,
+        .address = block.address + allocation.offset,
+        .mapped = if (block.mapped) |base| @alignCast(base[start..][0..@intCast(options.size)]) else null,
+        .allocation = allocation,
+    };
+}
+
+/// The GPU must be done with it: see `Queue.isDone`.
+pub fn deinit(self: *Buffer, heap: *Heap) void {
+    heap.free(self.allocation);
+    self.* = undefined;
+}
+
+/// The mapped memory as a slice of `T`. Use an `extern struct`, so that the shader sees the same field order. A rest
+/// too small for one `T` is left out. Asserts that the buffer is mapped.
+pub fn slice(self: *const Buffer, comptime T: type) []T {
+    comptime std.debug.assert(@alignOf(T) <= Heap.min_map_alignment);
+    const bytes = self.mapped.?;
+    return std.mem.bytesAsSlice(T, bytes[0 .. bytes.len - bytes.len % @sizeOf(T)]);
+}

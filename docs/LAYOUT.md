@@ -13,7 +13,6 @@ Every file in the tree below already exists. It holds only comments: what belong
 | Vulkan registry | `vulkan_headers` dependency | Vulkan-Headers `v1.4.370`. To move to a newer one, bump it with `zig fetch --save=vulkan_headers git+https://github.com/KhronosGroup/Vulkan-Headers#<tag>` |
 | Library module | `zvkpu` → `src/root.zig` | has the `vulkan` import |
 | Scratch executable | `src/main.zig` | `zig build run` (pass arguments after `--`) |
-| Tests | `zig build test` | runs the tests of both the module and the executable |
 
 Nothing links against `libvulkan` at build time. zvkpu loads it at runtime (`libvulkan.so.1`, or `libvulkan.so` on Android; Windows is not supported yet). That keeps the library window-agnostic and cross-compilable.
 
@@ -70,6 +69,7 @@ src/
   memory.zig            # re-exports memory/
   memory/
     Heap.zig            # sub-allocator over vkAllocateMemory (BDA-capable blocks)
+    RangeAllocator.zig  # internal: finds free ranges inside a block
     Buffer.zig          # buffer + device address
     Image.zig           # image, views, (unified layouts when available)
 
@@ -77,11 +77,12 @@ src/
   descriptor/
     Heap.zig            # texture and sampler tables: descriptor heap ext, or indexing fallback
 
-  Shader.zig            # SPIR-V module (bytes come from the caller, via @embedFile in tests)
+  Shader.zig            # SPIR-V module (bytes come from the caller, via @embedFile)
   pipeline.zig          # re-exports pipeline/
   pipeline/
     Layout.zig          # the root pointer per draw: push data, or push constants + one shared layout
     Graphics.zig        # dynamic rendering, no VkRenderPass
+    raster.zig          # internal: state shared by Graphics and Mesh
     Compute.zig
     Mesh.zig            # optional: mesh shaders
     RayTracing.zig      # optional
@@ -98,12 +99,6 @@ src/
 
   Profiler.zig          # timestamp query pools, per-frame scopes
   debug.zig             # namespace: object names, labels, messenger callback → std.log
-
-tests/                  # need a GPU
-  bring_up.zig          # instance, adapters, device
-  headless_compute.zig  # writes through a GPU pointer and reads it back
-  shaders/
-    write_address.slang
 ```
 
 This is a starting map. Add files when the code asks for them, and keep nesting at two levels.
@@ -143,7 +138,7 @@ Loader
 2. `Instance` and `debug`: create the instance and route validation messages to `std.log`.
 3. `Adapter` and `Capabilities`: enumerate GPUs, print them, decide the tier.
 4. `Device` and `Queue`: create the logical device with the required features.
-5. `tests/`: headless bring-up, then one compute dispatch that writes through a buffer device address.
+5. `main.zig`: headless bring-up, then one compute dispatch that writes through a buffer device address.
 
 The swapchain comes after the headless path works, because it is the only piece that touches the app's window.
 
@@ -162,7 +157,7 @@ The Vulkan loader and drivers are already installed. For development, also insta
 sudo apt install vulkan-validationlayers vulkan-tools spirv-tools
 ```
 
-Lavapipe (`lvp_icd.json`, a CPU Vulkan driver) is installed, so CI or a GPU-less machine can still run `tests/`. Select it with `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`.
+Lavapipe (`lvp_icd.json`, a CPU Vulkan driver) is installed, so CI or a GPU-less machine can still run `main.zig`. Select it with `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`.
 
 Packaged validation layers can be older than the registry pinned here. If they do not know a new extension, use the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) or build them from source.
 

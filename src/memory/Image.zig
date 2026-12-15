@@ -33,3 +33,212 @@
 //! - Announcement, with the exceptions: https://www.khronos.org/blog/so-long-image-layouts-simplifying-vulkan-synchronisation
 //! - Host image copy: https://docs.vulkan.org/features/latest/features/proposals/VK_EXT_host_image_copy.html
 //! - Formats: https://docs.vulkan.org/guide/latest/formats.html
+
+const Image = @This();
+
+const std = @import("std");
+const vk = @import("vulkan");
+const Device = @import("../Device.zig");
+const Heap = @import("Heap.zig");
+
+const log = std.log.scoped(.zvkpu_image);
+
+handle: vk.Image,
+/// Covers every mip level and layer. `.null` when the usage allows no view, as for copy-only images.
+view: vk.ImageView,
+format: vk.Format,
+extent: vk.Extent3D,
+mip_levels: u32,
+layers: u32,
+samples: vk.SampleCountFlags,
+/// The layout it has once the recorded commands ran. Whoever records a transition updates it.
+layout: vk.ImageLayout,
+/// Whether `layoutFor` can answer GENERAL for everything.
+unified_layouts: bool,
+allocation: Heap.Allocation,
+
+pub const Options = struct {
+    format: vk.Format,
+    width: u32,
+    height: u32 = 1,
+    depth: u32 = 1,
+    /// `mipCount` gives the full chain.
+    mip_levels: u32 = 1,
+    /// Six per cube.
+    layers: u32 = 1,
+    samples: vk.SampleCountFlags = .{ .@"1" = true },
+    /// With `transient_attachment`, the memory is `Heap.Kind.transient`.
+    usage: vk.ImageUsageFlags,
+    view_type: vk.ImageViewType = .@"2d",
+    /// Lets all queue families use it without ownership transfers. Some GPUs then skip their compression, so leave it
+    /// off for render targets.
+    shared: bool = false,
+};
+
+/// What an image is about to be used for.
+pub const Use = enum { sampled, storage, color_attachment, depth_attachment, copy_source, copy_destination, present };
+
+/// `error.ImageUnsupported` means the GPU cannot make such an image. The reason is in the log.
+pub const Error = error{ImageUnsupported} ||
+    Heap.Error ||
+    vk.DeviceWrapper.CreateImageError ||
+    vk.DeviceWrapper.BindImageMemoryError ||
+    vk.DeviceWrapper.CreateImageViewError ||
+    vk.InstanceWrapper.GetPhysicalDeviceImageFormatProperties2Error;
+
+/// The contents and the layout are undefined. The caller calls `deinit` with the same heap.
+pub fn init(heap: *Heap, options: Options) Error!Image {
+    const device = heap.device;
+    const vkd = device.proxy();
+    const info: vk.ImageCreateInfo = .{
+        .flags = .{ .cube_compatible = options.view_type == .cube or options.view_type == .cube_array },
+        .image_type = switch (options.view_type) {
+            .@"1d", .@"1d_array" => .@"1d",
+            .@"3d" => .@"3d",
+            else => .@"2d",
+        },
+        .format = options.format,
+        .extent = .{ .width = options.width, .height = options.height, .depth = options.depth },
+        .mip_levels = options.mip_levels,
+        .array_layers = options.layers,
+        .samples = options.samples,
+        .tiling = .optimal,
+        .usage = options.usage,
+        .sharing_mode = if (options.shared and heap.family_count > 1) .concurrent else .exclusive,
+        .queue_family_index_count = heap.family_count,
+        .p_queue_family_indices = &heap.families,
+        .initial_layout = .undefined,
+    };
+    try checkSupport(device, &info);
+
+    var dedicated = std.mem.zeroInit(vk.MemoryDedicatedRequirements, .{});
+    var requirements: vk.MemoryRequirements2 = .{ .p_next = &dedicated, .memory_requirements = undefined };
+    vkd.getDeviceImageMemoryRequirements(&.{ .p_create_info = &info, .plane_aspect = .{} }, &requirements);
+    const alone = dedicated.requires_dedicated_allocation == .true or dedicated.prefers_dedicated_allocation == .true;
+
+    const handle = try vkd.createImage(&info, null);
+    errdefer vkd.destroyImage(handle, null);
+
+    const kind: Heap.Kind = if (options.usage.transient_attachment) .transient else .gpu;
+    const allocation = try heap.allocateImage(kind, handle, requirements.memory_requirements, alone);
+    errdefer heap.free(allocation);
+    try vkd.bindImageMemory(handle, allocation.block.memory, allocation.offset);
+
+    return .{
+        .handle = handle,
+        .view = if (isViewable(options.usage)) try vkd.createImageView(&.{
+            .image = handle,
+            .view_type = options.view_type,
+            .format = options.format,
+            .components = .{ .r = .identity, .g = .identity, .b = .identity, .a = .identity },
+            .subresource_range = wholeRange(options.format),
+        }, null) else .null,
+        .format = options.format,
+        .extent = info.extent,
+        .mip_levels = options.mip_levels,
+        .layers = options.layers,
+        .samples = options.samples,
+        .layout = .undefined,
+        .unified_layouts = device.capabilities.unified_image_layouts,
+        .allocation = allocation,
+    };
+}
+
+/// The GPU must be done with it: see `Queue.isDone`.
+pub fn deinit(self: *Image, heap: *Heap) void {
+    const vkd = heap.device.proxy();
+    vkd.destroyImageView(self.view, null);
+    vkd.destroyImage(self.handle, null);
+    heap.free(self.allocation);
+    self.* = undefined;
+}
+
+/// The layout to transition to before `use`. With unified layouts it is GENERAL for everything except presenting.
+pub fn layoutFor(self: *const Image, use: Use) vk.ImageLayout {
+    if (use == .present) return .present_src_khr;
+    if (self.unified_layouts) return .general;
+    return switch (use) {
+        .sampled => .read_only_optimal,
+        .storage => .general,
+        .color_attachment, .depth_attachment => .attachment_optimal,
+        .copy_source => .transfer_src_optimal,
+        .copy_destination => .transfer_dst_optimal,
+        .present => unreachable,
+    };
+}
+
+/// Every mip level and layer, for barriers and views.
+pub fn range(self: *const Image) vk.ImageSubresourceRange {
+    return wholeRange(self.format);
+}
+
+/// The number of mip levels down to 1x1.
+pub fn mipCount(width: u32, height: u32, depth: u32) u32 {
+    return @as(u32, std.math.log2_int(u32, @max(width, height, depth))) + 1;
+}
+
+/// What the GPU can do with a format in a normal (optimal tiling) image. Check `color_attachment_blend` before
+/// blending.
+pub fn formatFeatures(device: *const Device, format: vk.Format) vk.FormatFeatureFlags2 {
+    var features: vk.FormatProperties3 = .{};
+    var properties: vk.FormatProperties2 = .{ .p_next = &features, .format_properties = undefined };
+    device.instance.getPhysicalDeviceFormatProperties2(device.physical_device, format, &properties);
+    return features.optimal_tiling_features;
+}
+
+fn checkSupport(device: *const Device, info: *const vk.ImageCreateInfo) Error!void {
+    var properties: vk.ImageFormatProperties2 = .{ .image_format_properties = undefined };
+    device.instance.getPhysicalDeviceImageFormatProperties2(device.physical_device, &.{
+        .format = info.format,
+        .type = info.image_type,
+        .tiling = info.tiling,
+        .usage = info.usage,
+        .flags = info.flags,
+    }, &properties) catch |err| switch (err) {
+        error.FormatNotSupported => {
+            log.warn("{t} images do not support the usage {f}", .{ info.format, info.usage });
+            return error.ImageUnsupported;
+        },
+        else => return err,
+    };
+
+    const limits = properties.image_format_properties;
+    if (info.extent.width > limits.max_extent.width or
+        info.extent.height > limits.max_extent.height or
+        info.extent.depth > limits.max_extent.depth or
+        info.mip_levels > limits.max_mip_levels or
+        info.array_layers > limits.max_array_layers or
+        !limits.sample_counts.contains(info.samples))
+    {
+        const max = limits.max_extent;
+        log.warn("{t} image of {d}x{d}x{d}, {d} mips, {d} layers, samples {f} is too much", .{
+            info.format,     info.extent.width, info.extent.height, info.extent.depth,
+            info.mip_levels, info.array_layers, info.samples,
+        });
+        log.warn("the limits are {d}x{d}x{d}, {d} mips, {d} layers, samples {f}", .{
+            max.width,             max.height,              max.depth,
+            limits.max_mip_levels, limits.max_array_layers, limits.sample_counts,
+        });
+        return error.ImageUnsupported;
+    }
+}
+
+fn isViewable(usage: vk.ImageUsageFlags) bool {
+    return usage.sampled or usage.storage or usage.color_attachment or usage.depth_stencil_attachment or
+        usage.input_attachment;
+}
+
+fn wholeRange(format: vk.Format) vk.ImageSubresourceRange {
+    return .{
+        .aspect_mask = switch (format) {
+            .d16_unorm, .x8_d24_unorm_pack32, .d32_sfloat => .{ .depth = true },
+            .d16_unorm_s8_uint, .d24_unorm_s8_uint, .d32_sfloat_s8_uint => .{ .depth = true, .stencil = true },
+            .s8_uint => .{ .stencil = true },
+            else => .{ .color = true },
+        },
+        .base_mip_level = 0,
+        .level_count = vk.REMAINING_MIP_LEVELS,
+        .base_array_layer = 0,
+        .layer_count = vk.REMAINING_ARRAY_LAYERS,
+    };
+}

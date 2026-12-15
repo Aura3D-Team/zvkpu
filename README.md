@@ -5,7 +5,6 @@ The Vulkan API layer of the stack: instance, device, swapchain, memory, buffers,
 ```sh
 zig build          # build (Zig 0.17.x)
 zig build run      # scratch executable (src/main.zig)
-zig build test     # tests
 ```
 
 Bindings come from [vulkan-zig](https://github.com/Snektron/vulkan-zig) and are generated from `vk.xml` at build time. `libvulkan` is loaded at runtime, so no Vulkan SDK is needed to build.
