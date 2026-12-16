@@ -42,4 +42,18 @@ pub fn build(b: *std.Build) void {
     run_cmd.step.dependOn(b.getInstallStep());
     run_cmd.addPassthruArgs();
     b.step("run", "Run the scratch executable").dependOn(&run_cmd.step);
+
+    // Unit tests of every file, through root.zig. They need no GPU.
+    const unit_tests = b.addRunArtifact(b.addTest(.{ .root_module = mod }));
+    // Tests that create a device and a swapchain. They need a Vulkan driver: lavapipe is enough.
+    const gpu_tests = b.addRunArtifact(b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/gpu.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zvkpu", .module = mod }},
+        }),
+    }));
+    b.step("test", "Run the unit tests").dependOn(&unit_tests.step);
+    b.step("test-gpu", "Run the tests that need a Vulkan driver").dependOn(&gpu_tests.step);
 }

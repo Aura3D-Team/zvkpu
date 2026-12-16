@@ -1,10 +1,8 @@
 //! A `VkImage`, its memory, and its format, extent and mip count.
 //!
 //! Design
-//! - With `unified_image_layouts`, an image goes UNDEFINED -> GENERAL once and stays there. Only swapchain images
-//!   still change, to PRESENT_SRC. That removes layout tracking, the most error-prone part of old Vulkan code.
-//! - Without it, transition to the real layouts through `sync.zig`. Keep the current layout in this struct so the
-//!   fallback stays in one place.
+//! - Layouts are not tracked here. A transition names the use before and after, `image.barrier(.sampled,
+//!   .color_attachment)`, and `sync.ImageUse` holds the one table of layouts.
 //! - With the descriptor heap you need no `VkImageView` to sample: the descriptor is written straight from a
 //!   `VkImageViewCreateInfo`. Attachments still need a view.
 //! - Uploads: `vkCmdCopyBufferToImage2` from an upload buffer is the general path. With `host_image_copy` the CPU
@@ -19,8 +17,8 @@
 //!
 //! In Aura3D (C++ 0.13)
 //! - `engine/include/aura/Renderer/Vulkan/VkAura/VkTextureStore/` (sampled textures, mips, readback) and
-//!   `VkWindowAttachments/` (MSAA colour and depth). 0.13 tracks layouts by hand; unified image layouts would delete
-//!   most of that code.
+//!   `VkWindowAttachments/` (MSAA colour and depth). 0.13 tracks layouts by hand; here `barrier` names both uses
+//!   instead, so nothing is tracked.
 //! - Textures are uploaded through the staging batch (`VkUploadQueue`), which is submitted with the next frame, so a
 //!   texture created between frames costs no wait.
 //!
@@ -29,7 +27,6 @@
 //!
 //! Links
 //! - Images: https://docs.vulkan.org/spec/latest/chapters/resources.html
-//! - Unified layouts: https://docs.vulkan.org/features/latest/features/proposals/VK_KHR_unified_image_layouts.html
 //! - Announcement, with the exceptions: https://www.khronos.org/blog/so-long-image-layouts-simplifying-vulkan-synchronisation
 //! - Host image copy: https://docs.vulkan.org/features/latest/features/proposals/VK_EXT_host_image_copy.html
 //! - Formats: https://docs.vulkan.org/guide/latest/formats.html
@@ -40,6 +37,7 @@ const std = @import("std");
 const vk = @import("vulkan");
 const Device = @import("../Device.zig");
 const Heap = @import("Heap.zig");
+const sync = @import("../sync.zig");
 
 const log = std.log.scoped(.zvkpu_image);
 
@@ -51,10 +49,6 @@ extent: vk.Extent3D,
 mip_levels: u32,
 layers: u32,
 samples: vk.SampleCountFlags,
-/// The layout it has once the recorded commands ran. Whoever records a transition updates it.
-layout: vk.ImageLayout,
-/// Whether `layoutFor` can answer GENERAL for everything.
-unified_layouts: bool,
 allocation: Heap.Allocation,
 
 pub const Options = struct {
@@ -74,9 +68,6 @@ pub const Options = struct {
     /// off for render targets.
     shared: bool = false,
 };
-
-/// What an image is about to be used for.
-pub const Use = enum { sampled, storage, color_attachment, depth_attachment, copy_source, copy_destination, present };
 
 /// `error.ImageUnsupported` means the GPU cannot make such an image. The reason is in the log.
 pub const Error = error{ImageUnsupported} ||
@@ -138,8 +129,6 @@ pub fn init(heap: *Heap, options: Options) Error!Image {
         .mip_levels = options.mip_levels,
         .layers = options.layers,
         .samples = options.samples,
-        .layout = .undefined,
-        .unified_layouts = device.capabilities.unified_image_layouts,
         .allocation = allocation,
     };
 }
@@ -153,17 +142,18 @@ pub fn deinit(self: *Image, heap: *Heap) void {
     self.* = undefined;
 }
 
-/// The layout to transition to before `use`. With unified layouts it is GENERAL for everything except presenting.
-pub fn layoutFor(self: *const Image, use: Use) vk.ImageLayout {
-    if (use == .present) return .present_src_khr;
-    if (self.unified_layouts) return .general;
-    return switch (use) {
-        .sampled => .read_only_optimal,
-        .storage => .general,
-        .color_attachment, .depth_attachment => .attachment_optimal,
-        .copy_source => .transfer_src_optimal,
-        .copy_destination => .transfer_dst_optimal,
-        .present => unreachable,
+/// A transition of every mip level and layer, with the aspect of the format. Give it to `sync.transition`. A new image
+/// starts at `.undefined`.
+pub fn barrier(self: *const Image, from: sync.ImageUse, to: sync.ImageUse) sync.ImageBarrier {
+    return .{ .image = self.handle, .from = from, .to = to, .aspect = self.range().aspect_mask };
+}
+
+/// The size of mip level `mip`.
+pub fn mipExtent(self: *const Image, mip: u32) vk.Extent3D {
+    return .{
+        .width = @max(1, self.extent.width >> @intCast(mip)),
+        .height = @max(1, self.extent.height >> @intCast(mip)),
+        .depth = @max(1, self.extent.depth >> @intCast(mip)),
     };
 }
 

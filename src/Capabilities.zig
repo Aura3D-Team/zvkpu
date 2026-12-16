@@ -55,6 +55,7 @@ device_fault: bool = false,
 
 // Presentation. `Device` turns all of these off when it has no surface.
 swapchain: bool = false,
+/// Required with a surface: `Swapchain` frees old swapchains with its present fences.
 swapchain_maintenance1: bool = false,
 present_id2: bool = false,
 present_wait2: bool = false,
@@ -97,6 +98,8 @@ const required_features = [_]Required{
     .{ .part = "v12", .feature = "shader_sampled_image_array_non_uniform_indexing", .err = indexing },
     .{ .part = "v12", .feature = "descriptor_binding_sampled_image_update_after_bind", .err = indexing },
     .{ .part = "v12", .feature = "descriptor_binding_storage_image_update_after_bind", .err = indexing },
+    // Lets the bindless table take new entries while earlier frames that use it still run.
+    .{ .part = "v12", .feature = "descriptor_binding_update_unused_while_pending", .err = indexing },
     // The plain form of indexing, with an index that is the same for the whole draw. Non-uniform does not include it.
     .{ .part = "core", .feature = "shader_sampled_image_array_dynamic_indexing", .err = indexing },
     .{ .part = "core", .feature = "shader_storage_image_array_dynamic_indexing", .err = indexing },
@@ -279,6 +282,23 @@ pub fn limitedTo(self: Capabilities, supported: Capabilities) Capabilities {
     }
     result.dropUnmet();
     return result;
+}
+
+/// Every shader stage the device has enabled. A stage may only be named when its feature is on.
+pub fn shaderStages(self: Capabilities) vk.ShaderStageFlags {
+    return .{
+        .vertex = true,
+        .fragment = true,
+        .compute = true,
+        .task_ext = self.mesh_shader,
+        .mesh_ext = self.mesh_shader,
+        .raygen_khr = self.ray_tracing_pipeline,
+        .any_hit_khr = self.ray_tracing_pipeline,
+        .closest_hit_khr = self.ray_tracing_pipeline,
+        .miss_khr = self.ray_tracing_pipeline,
+        .intersection_khr = self.ray_tracing_pipeline,
+        .callable_khr = self.ray_tracing_pipeline,
+    };
 }
 
 /// Adds the names of the extensions to enable.

@@ -75,22 +75,7 @@ pub fn init(device: *const Device, options: Options) Error!Layout {
         device.properties.core.limits.max_push_constants_size;
     if (options.push_size > limit) return error.PushBlockTooLarge;
 
-    // A stage may only be named when its feature is on.
-    const has_mesh = device.capabilities.mesh_shader;
-    const has_rays = device.capabilities.ray_tracing_pipeline;
-    const stages: vk.ShaderStageFlags = .{
-        .vertex = true,
-        .fragment = true,
-        .compute = true,
-        .task_ext = has_mesh,
-        .mesh_ext = has_mesh,
-        .raygen_khr = has_rays,
-        .any_hit_khr = has_rays,
-        .closest_hit_khr = has_rays,
-        .miss_khr = has_rays,
-        .intersection_khr = has_rays,
-        .callable_khr = has_rays,
-    };
+    const stages = device.capabilities.shaderStages();
     const block: vk.PushConstantRange = .{ .stage_flags = stages, .offset = 0, .size = options.push_size };
     return .{
         .handle = if (uses_heap) .null else try device.proxy().createPipelineLayout(&.{

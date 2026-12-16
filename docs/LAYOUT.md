@@ -39,14 +39,14 @@ Vulkan 1.4 is the current version, and Khronos has said there is no 1.5 in 2026.
 | Area | Baseline (always there) | Newer, used when available | Replaces in the old C++ |
 |---|---|---|---|
 | Passes | dynamic rendering | | `VkRenderPass`, `VkFramebuffer` |
-| Barriers | synchronization2, global memory barriers | `VK_KHR_unified_image_layouts`: images stay in GENERAL | `vkCmdPipelineBarrier` and layout tracking |
+| Barriers | synchronization2, global memory barriers, one layout table (`sync.ImageUse`) | | `vkCmdPipelineBarrier` and layout tracking |
 | Waiting | timeline semaphores | `VK_KHR_internally_synchronized_queues` | one fence per frame |
 | Buffers in shaders | buffer device address | `VK_KHR_device_address_commands` | uniform buffer descriptors |
-| Textures in shaders | descriptor indexing, one large set | `VK_EXT_descriptor_heap` | already bindless: one global texture set |
+| Textures in shaders | descriptor indexing, one large set (`descriptor.Heap`) | | already bindless: one global texture set |
 | Per-draw data | one push constant: the root pointer | `vkCmdPushDataEXT`, with the descriptor heap | bound buffers and sets |
 | Shader objects | `VkShaderModule` | 1.4 / maintenance5: pass SPIR-V directly | |
 | Draws | indirect count | `VK_EXT_mesh_shader`, `VK_EXT_device_generated_commands` | one call per object |
-| Presenting | one semaphore per swapchain image | `VK_KHR_swapchain_maintenance1`, `present_wait2`, `VK_EXT_present_timing` | |
+| Presenting | `VK_KHR_swapchain_maintenance1` (required with a surface): present fences, semaphores per image | `present_wait2`, `VK_EXT_present_timing` | |
 | Uploads | upload buffer + copy | host image copy | |
 | Rays | | `VK_KHR_ray_query` first, ray tracing pipeline later | |
 
@@ -71,7 +71,7 @@ src/
     Heap.zig            # sub-allocator over vkAllocateMemory (BDA-capable blocks)
     RangeAllocator.zig  # internal: finds free ranges inside a block
     Buffer.zig          # buffer + device address
-    Image.zig           # image, views, (unified layouts when available)
+    Image.zig           # image, views; transitions through sync.ImageUse
 
   descriptor.zig        # re-exports descriptor/
   descriptor/

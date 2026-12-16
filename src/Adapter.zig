@@ -149,8 +149,9 @@ pub fn localMemory(self: *const Adapter) vk.DeviceSize {
 /// What stops `Device.init` from working on this adapter, or null. `surface` may be `.null`.
 pub fn missingFor(self: *const Adapter, surface: vk.SurfaceKHR) SurfaceError!?Capabilities.Requirement {
     if (self.missing) |missing| return missing;
-    if (surface != .null and !self.capabilities.swapchain)
-        return .{ .name = vk.device_extensions.khr_swapchain.name, .err = error.PresentUnsupported };
+    // `Swapchain` needs its present fences. The capability depends on `swapchain`, so it covers both.
+    if (surface != .null and !self.capabilities.swapchain_maintenance1)
+        return .{ .name = vk.device_extensions.khr_swapchain_maintenance_1.name, .err = error.PresentUnsupported };
     if (try self.queueFamilies(surface) == null) return if (surface == .null)
         .{ .name = "queue family that draws and computes", .err = error.GraphicsQueueUnsupported }
     else

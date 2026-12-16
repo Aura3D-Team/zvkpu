@@ -37,6 +37,7 @@ const Queue = @This();
 const std = @import("std");
 const vk = @import("vulkan");
 const Device = @import("Device.zig");
+const sync = @import("sync.zig");
 
 const log = std.log.scoped(.zvkpu_queue);
 
@@ -87,12 +88,11 @@ pub const WaitError = vk.DeviceWrapper.WaitSemaphoresError;
 /// must outlive it. The caller calls `deinit`.
 pub fn init(io: std.Io, device: *const Device, source: Device.FamilyQueue) vk.DeviceWrapper.CreateSemaphoreError!Queue {
     const vkd = device.proxy();
-    const kind: vk.SemaphoreTypeCreateInfo = .{ .semaphore_type = .timeline, .initial_value = 0 };
     return .{
         .queue = .init(source.handle, device.wrapper),
         .device = vkd,
         .family = source.family,
-        .timeline = try vkd.createSemaphore(&.{ .p_next = &kind }, null),
+        .timeline = try sync.createTimeline(vkd, 0),
         .io = io,
         .mutex = .init,
         .submitted = .init(0),

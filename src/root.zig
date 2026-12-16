@@ -22,8 +22,29 @@ pub const Adapter = @import("Adapter.zig");
 pub const Capabilities = @import("Capabilities.zig");
 pub const Device = @import("Device.zig");
 pub const Queue = @import("Queue.zig");
+pub const sync = @import("sync.zig");
+pub const CommandPool = @import("CommandPool.zig");
+pub const CommandBuffer = @import("CommandBuffer.zig");
+pub const Swapchain = @import("Swapchain.zig");
 pub const memory = @import("memory.zig");
+pub const descriptor = @import("descriptor.zig");
 pub const Shader = @import("Shader.zig");
 pub const pipeline = @import("pipeline.zig");
+pub const rt = @import("rt.zig");
 pub const Profiler = @import("Profiler.zig");
 pub const debug = @import("debug.zig");
+
+test {
+    // Zig compiles only what is used. This makes every declaration count as used, so the tests check them all.
+    refAll(@This());
+}
+
+fn refAll(comptime T: type) void {
+    const std = @import("std");
+    inline for (comptime std.meta.declarations(T)) |name| {
+        // The bindings are generated and large. They are checked where zvkpu uses them.
+        if (comptime std.mem.eql(u8, name, "vk")) continue;
+        const Decl = @TypeOf(@field(T, name));
+        if (Decl == type and @typeInfo(@field(T, name)) == .@"struct") refAll(@field(T, name)) else _ = &@field(T, name);
+    }
+}
