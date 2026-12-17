@@ -1,11 +1,5 @@
-//! What an adapter can do, as a plain struct of bools. The single place that turns a pile of extension names into
-//! answers the rest of the code can ask. The limits are in `Adapter.Properties`.
-//!
-//! Links
-//! - Feature requirements: https://docs.vulkan.org/spec/latest/chapters/features.html
-//! - Roadmap milestones: https://docs.vulkan.org/spec/latest/appendices/roadmap.html
-//! - Profiles: https://github.com/KhronosGroup/Vulkan-Profiles
-//! - Coverage per feature: https://vulkan.gpuinfo.org/listfeaturescore13.php
+//! What an adapter can do, as a plain struct of bools: the one place that turns a pile of extension names into answers
+//! the rest of the code can ask. The limits are in `Adapter.Properties`.
 
 const Capabilities = @This();
 

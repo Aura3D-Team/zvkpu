@@ -1,11 +1,5 @@
-//! Barriers, small on purpose: name what happened before and what happens next, and let one synchronization2
-//! barrier cover it. Resources are not tracked one by one, because drivers merge fine-grained barriers into the same
-//! cache flushes anyway.
-//!
-//! Links
-//! - Guide: https://docs.vulkan.org/guide/latest/synchronization.html
-//! - Ready-made examples: https://docs.vulkan.org/guide/latest/synchronization_examples.html
-//! - Specification: https://docs.vulkan.org/spec/latest/chapters/synchronization.html
+//! Barriers, small on purpose: name what happened before and what happens next, and one synchronization2 barrier covers
+//! it. Resources are not tracked one by one, because drivers merge fine-grained barriers into the same cache flushes.
 
 const std = @import("std");
 const vk = @import("vulkan");

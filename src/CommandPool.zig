@@ -1,15 +1,9 @@
 //! Memory for command buffers: one pool per thread and per frame in flight, reset as a whole.
 //!
-//! A frame slot holds a pool and the timeline value of its latest submission. At the start of the frame,
-//! `reset(queue, value)` waits for that value and makes every buffer of the pool recordable again. That is much cheaper
-//! than freeing or resetting buffers one by one, and buffers are kept, so steady frames allocate nothing.
+//! A frame slot holds a pool and the timeline value of its latest submission. At the start of the frame, `reset(queue,
+//! value)` waits for that value and makes every buffer recordable again. Buffers are kept, so steady frames allocate nothing.
 //!
 //! A pool and its buffers belong to one thread at a time, and to one queue family.
-//!
-//! Links
-//! - Command buffers: https://docs.vulkan.org/spec/latest/chapters/cmdbuffers.html
-//! - Threading: https://docs.vulkan.org/guide/latest/threading.html
-//! - Khronos sample on pool usage: https://github.com/KhronosGroup/Vulkan-Samples/tree/main/samples/performance/command_buffer_usage
 
 const CommandPool = @This();
 

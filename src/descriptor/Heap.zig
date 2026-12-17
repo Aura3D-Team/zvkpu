@@ -9,14 +9,8 @@
 //! [[vk::binding(2, 0)]] SamplerState samplers[];
 //! ```
 //!
-//! Entries can be added while earlier frames still run: the bindings are partially bound, updated after bind, and
-//! updated while unused by pending work. Only an index that the GPU may still read must not be removed or reused.
-//!
-//! One thread at a time may add and remove. Reading indices and `bind` are free.
-//!
-//! Links
-//! - Descriptor indexing: https://docs.vulkan.org/guide/latest/extensions/VK_EXT_descriptor_indexing.html
-//! - Specification: https://docs.vulkan.org/spec/latest/chapters/descriptorsets.html
+//! Entries can be added while earlier frames still run. Only an index the GPU may still read must not be removed or
+//! reused. One thread at a time may add and remove. Reading indices and `bind` are free.
 
 const Heap = @This();
 

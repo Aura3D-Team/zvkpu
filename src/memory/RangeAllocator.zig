@@ -1,12 +1,10 @@
 //! Hands out pieces of a range of numbers, in constant time. `Heap` uses one per block of GPU memory.
 //!
-//! It never touches the memory it manages: the bookkeeping lives in normal memory, because the CPU cannot write headers
-//! into GPU memory. It follows OffsetAllocator by Sebastian Aaltonen (MIT): https://github.com/sebbbi/OffsetAllocator
+//! It never touches the memory it manages: the bookkeeping lives in normal memory. It follows OffsetAllocator by Sebastian
+//! Aaltonen (MIT): https://github.com/sebbbi/OffsetAllocator
 //!
-//! How it works
-//! - Free ranges are sorted into 256 bins by size. Bin sizes grow like a small float with 3 mantissa bits, so a range
-//!   is at most 12.5% larger than its bin says.
-//! - Two levels of bit masks say which bins have something. Two bit scans find the smallest bin that surely fits.
+//! - Free ranges are sorted into 256 bins by size, growing like a small float with 3 mantissa bits (at most 12.5% waste).
+//! - Two levels of bit masks say which bins have something, so two bit scans find the smallest bin that surely fits.
 //! - Each range knows its neighbors, so `free` joins it with the free ones next to it.
 //!
 //! It counts in units. The owner decides how many bytes a unit has, and that is also the alignment.

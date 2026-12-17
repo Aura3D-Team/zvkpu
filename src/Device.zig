@@ -1,12 +1,7 @@
 //! The `VkDevice`: the logical device every other file creates things from.
 //!
-//! Holds: the handle, a `vk.DeviceWrapper` in stable memory, the `Capabilities` that were enabled, the queues, and a
-//! copy of the adapter's properties, so the adapter list can be freed.
-//!
-//! Links
-//! - Device creation: https://docs.vulkan.org/spec/latest/chapters/devsandqueues.html
-//! - Enabling features: https://docs.vulkan.org/guide/latest/enabling_features.html
-//! - Queues: https://docs.vulkan.org/guide/latest/queues.html
+//! Holds the handle, a `vk.DeviceWrapper` in stable memory, the enabled `Capabilities`, the queues, and a copy of the
+//! adapter's properties, so the adapter list can be freed.
 
 const Device = @This();
 

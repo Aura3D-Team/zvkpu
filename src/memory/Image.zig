@@ -1,35 +1,14 @@
 //! A `VkImage`, its memory, and its format, extent and mip count.
 //!
-//! Design
-//! - Layouts are not tracked here. A transition names the use before and after, `image.barrier(.sampled,
-//!   .color_attachment)`, and `sync.ImageUse` holds the one table of layouts.
-//! - With the descriptor heap you need no `VkImageView` to sample: the descriptor is written straight from a
-//!   `VkImageViewCreateInfo`. Attachments still need a view.
-//! - Uploads: `vkCmdCopyBufferToImage2` from an upload buffer is the general path. With `host_image_copy` the CPU
-//!   writes the image directly, with no staging buffer and no queue.
+//! - Layouts are not tracked. A transition names the use before and after, `image.barrier(.sampled, .color_attachment)`,
+//!   and `sync.ImageUse` holds the one table of layouts.
+//! - With the descriptor heap, sampling needs no `VkImageView`. Attachments still do.
+//! - Uploads: `vkCmdCopyBufferToImage2` from an upload buffer, or with `host_image_copy` the CPU writes the image directly.
 //!
 //! Watch out
 //! - Check the format with `vkGetPhysicalDeviceFormatProperties2` before using it for storage or blending.
-//! - Use `D32_SFLOAT` with reversed Z. Avoid combined depth-stencil unless you use stencil.
-//! - Transient attachments (MSAA color, depth you never read) should be `TRANSIENT_ATTACHMENT` with lazily allocated
-//!   memory on mobile. They then cost no RAM.
-//! - sRGB textures use an `_SRGB` format. Normal and roughness maps use `_UNORM`.
-//!
-//! In Aura3D (C++ 0.13)
-//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkTextureStore/` (sampled textures, mips, readback) and
-//!   `VkWindowAttachments/` (MSAA colour and depth). 0.13 tracks layouts by hand; here `barrier` names both uses
-//!   instead, so nothing is tracked.
-//! - Textures are uploaded through the staging batch (`VkUploadQueue`), which is submitted with the next frame, so a
-//!   texture created between frames costs no wait.
-//!
-//! Tools
-//! - std: `std.math.log2_int(u32, @max(width, height)) + 1` is the full mip count.
-//!
-//! Links
-//! - Images: https://docs.vulkan.org/spec/latest/chapters/resources.html
-//! - Announcement, with the exceptions: https://www.khronos.org/blog/so-long-image-layouts-simplifying-vulkan-synchronisation
-//! - Host image copy: https://docs.vulkan.org/features/latest/features/proposals/VK_EXT_host_image_copy.html
-//! - Formats: https://docs.vulkan.org/guide/latest/formats.html
+//! - Use `D32_SFLOAT` with reversed Z. sRGB textures use an `_SRGB` format, normal and roughness maps use `_UNORM`.
+//! - Transient attachments (MSAA color, depth never read) should be `TRANSIENT_ATTACHMENT` with lazily allocated memory.
 
 const Image = @This();
 
@@ -190,11 +169,8 @@ pub fn createView(self: *const Image, device: *const Device, options: ViewOption
 }
 
 /// Fills mip levels straight from CPU memory: no upload buffer, no command buffer, any thread. `levels` has the tightly
-/// packed texels of each level, level 0 first, every layer of it. The image must be new, or the GPU done with it: the
-/// old contents of all levels are lost. Afterwards the whole image is ready for `sync.ImageUse.sampled`.
-///
-/// Needs the usage `host_transfer`, and `canWriteFromCpu` for the format. Some GPUs compress such images less, so
-/// measure before using it for large textures.
+/// packed texels of each level, level 0 first, every layer of it. The image must be new, or the GPU done with it.
+/// Afterwards it is ready for `sync.ImageUse.sampled`. Needs the usage `host_transfer` and `canWriteFromCpu`.
 pub fn writeFromCpu(self: *const Image, device: *const Device, levels: []const []const u8) WriteError!void {
     const vkd = device.proxy();
     try vkd.transitionImageLayout(&.{self.cpuTransition(.undefined, .general)});

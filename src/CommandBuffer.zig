@@ -1,21 +1,9 @@
 //! Recording helpers for what plain Vulkan makes long-winded: passes, and commands that take a `Buffer` or an `Image`.
-//! Everything else goes through `cmd`, which is public: `cb.cmd.draw(3, 1, 0, 0)`, `pipeline.bind(cb.cmd)`,
-//! `sync.barrier(cb.cmd, .compute, .indirect)`.
+//! Everything else goes through the public `cmd`: `cb.cmd.draw(3, 1, 0, 0)`, `sync.barrier(cb.cmd, .compute, .indirect)`.
 //!
-//! A large pass can be recorded by several threads, each into a secondary command buffer from its own `CommandPool`:
-//!
-//! ```zig
-//! const part = try worker_pool.beginSecondary(.{ .colors = &.{format} }); // on each worker
-//! // bind, apply the dynamic state, draw, then part.end()
-//! cb.beginRendering(.{ .extent = extent, .colors = &.{target}, .contents = .secondary }); // on the main thread
-//! cb.execute(&parts);
-//! cb.endRendering();
-//! ```
-//!
-//! Links
-//! - Dynamic rendering: https://docs.vulkan.org/spec/latest/chapters/renderpass.html
-//! - Indirect drawing: https://docs.vulkan.org/spec/latest/chapters/drawing.html
-//! - Khronos sample: https://github.com/KhronosGroup/Vulkan-Samples/tree/main/samples/performance/multi_draw_indirect
+//! A large pass can be recorded by several threads, each into a secondary buffer from its own `CommandPool`:
+//! `beginSecondary` on each worker, then `beginRendering(.{ ..., .contents = .secondary })`, `execute(&parts)` and
+//! `endRendering()` on the main thread.
 
 const CommandBuffer = @This();
 

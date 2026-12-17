@@ -1,13 +1,7 @@
-//! Scratch executable (`zig build run`): try the library here while it grows. It stays thin and headless.
-//!
-//! It lists the adapters, a small `vulkaninfo`, then runs one compute shader on the best of them: the shader writes
-//! through a GPU pointer, and the CPU reads the result back. If this works, the whole headless path does.
+//! Scratch executable (`zig build run`): lists the adapters, then runs one compute shader on the best of them. The shader
+//! writes through a GPU pointer and the CPU reads the result back. If this works, the whole headless path does.
 //!
 //! Anything with a window belongs to the Aura3D examples, because zvkpu knows nothing about windows.
-//!
-//! In Aura3D (C++ 0.13)
-//! - `apps/Bench` is Aura3D's first program to port once a frame draws: 100 to 8000 quads, a fixed schedule, and a JSON
-//!   report with fps and `median_record_ms`. Matching its numbers is a clear finish line for the rewrite.
 
 const std = @import("std");
 

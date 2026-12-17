@@ -1,10 +1,4 @@
 //! One `VkPhysicalDevice` and everything it reports about itself, plus `pick`, which compares several.
-//!
-//! Links
-//! - Devices: https://docs.vulkan.org/spec/latest/chapters/devsandqueues.html
-//! - Feature chains: https://docs.vulkan.org/guide/latest/enabling_features.html
-//! - Using pNext: https://docs.vulkan.org/guide/latest/pnext_and_stype.html
-//! - What real GPUs report: https://vulkan.gpuinfo.org
 
 const Adapter = @This();
 

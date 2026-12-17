@@ -4,23 +4,15 @@
 //!
 //! ```zig
 //! const frame = try swapchain.acquire() orelse return; // no size: skip the frame
-//! // record: sync.transition(.present -> .color_attachment, discard), draw, then .color_attachment -> .present
+//! // record: transition .present -> .color_attachment, draw, then .color_attachment -> .present
 //! _ = try queue.submit(.{ .commands = &.{cmd}, .wait_for = &.{frame.acquired}, .signal = &.{frame.rendered} });
 //! try swapchain.present(frame);
 //! ```
 //!
 //! Every binary semaphore belongs to one image of one swapchain, so the app keeps none of its own.
 //!
-//! VK_KHR_swapchain_maintenance1 present fences say when a replaced swapchain is free, so resizing never waits for the
-//! GPU. A driver without them, as on many phones, works too: there, replacing a swapchain waits for the queue once.
-//!
-//! For low latency, `waitShown` blocks until an earlier frame is on screen. Read the input after it, not before.
-//!
-//! Links
-//! - Window system integration: https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html
-//! - Semaphore reuse: https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html
-//! - swapchain_maintenance1: https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_swapchain_maintenance1.html
-//! - present_wait2: https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_present_wait2.html
+//! With VK_KHR_swapchain_maintenance1 present fences, resizing never waits for the GPU. Without them (many phones),
+//! replacing a swapchain waits for the queue once. `waitShown` blocks until an earlier frame is on screen, for low latency.
 
 const Swapchain = @This();
 

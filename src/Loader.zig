@@ -1,33 +1,14 @@
 //! Opens the Vulkan loader at runtime and gives everyone else `vkGetInstanceProcAddr`.
 //!
-//! Holds: the dynamic library handle and one `vk.BaseWrapper`.
-//!
-//! Nothing links against Vulkan. `init` opens the system's library on Linux, Android and Windows, and everything else is
-//! looked up through the one function it exports for that. `initFromProcAddr` takes that function from the caller
-//! instead: GLFW and SDL already loaded one, and tests can pass a fake.
+//! Holds the dynamic library handle and one `vk.BaseWrapper`. Nothing links against Vulkan: `init` opens the system library
+//! on Linux, Android and Windows. `initFromProcAddr` takes the function from the caller instead (GLFW and SDL already
+//! loaded one, and tests can pass a fake).
 //!
 //! Watch out
-//! - `std.DynLib` needs libc on Linux. Without it Zig uses its own ELF loader, which fails on libvulkan with a
-//!   misleading `error.FileNotFound`. Set `.link_libc = true` on the module in build.zig (checked on Zig 0.17.1).
-//! - `std.DynLib` has no Windows implementation in 0.17, so `WindowsLibrary` below fills in for it there.
-//! - `load` never fails on a missing function. It stores `null`, and calling it later crashes. Check the version
-//!   or the extension before you call.
+//! - `std.DynLib` needs libc on Linux (`.link_libc = true`). Without it Zig's own ELF loader fails with a misleading
+//!   `error.FileNotFound`. It has no Windows implementation in 0.17, so `WindowsLibrary` fills in.
+//! - `load` stores `null` for a missing function and calling it crashes. Check the version or extension first.
 //! - Keep this struct in stable memory: the proxies keep a pointer to their wrapper.
-//!
-//! In Aura3D (C++ 0.13)
-//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkLoader/`: the engine's own loader. `VkSymbols.inc` lists every entry
-//!   point as an X-macro, compiled with `VK_NO_PROTOTYPES`. A function missing from that list (`vkCmdFillBuffer` was)
-//!   is a compile error, not a crash.
-//! - Linux and Android both open libvulkan at run time (`AURA_VULKAN_DYNAMIC_LOADER`). On Android this is required: the
-//!   NDK's `libvulkan` stub does not export the 1.3 entry points (`vkCmdBeginRendering`...), so linking them fails.
-//!   vulkan-zig's wrappers load everything through `vkGetInstanceProcAddr`, which avoids the problem.
-//! - A machine with no loader falls through to the next backend (WebGPU, then software) instead of failing to start.
-//!   Keep `error.VulkanLoaderNotFound` distinct so zender can do the same.
-//!
-//! Links
-//! - Loader interface: https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderApplicationInterface.md
-//! - Function pointers: https://docs.vulkan.org/spec/latest/chapters/initialization.html
-//! - vulkan-zig wrappers: https://github.com/Snektron/vulkan-zig#initializing-wrappers
 
 const Loader = @This();
 

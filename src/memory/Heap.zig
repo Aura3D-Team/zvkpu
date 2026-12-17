@@ -1,52 +1,10 @@
-//! Sub-allocator: takes a few large `VkDeviceMemory` blocks and hands out pieces of them.
+//! Takes a few large blocks of GPU memory and hands out pieces of them. Vulkan's own allocations are slow, and many
+//! drivers allow only 4096 of them.
 //!
-//! Why it exists: `vkAllocateMemory` is slow and the number of live allocations is limited
-//! (`maxMemoryAllocationCount`, only 4096 on many drivers). Thousands of resources must share a few blocks.
+//! One `VkBuffer` covers each buffer block, so a `Buffer` is only an offset and an address. Images have blocks of their
+//! own. Anything larger than half a block gets its own allocation.
 //!
-//! Design
-//! - Three kinds of memory cover almost everything:
-//!   - `gpu`: DEVICE_LOCAL. Textures, meshes, render targets.
-//!   - `upload`: HOST_VISIBLE + HOST_COHERENT, and also DEVICE_LOCAL when the GPU offers it (resizable BAR).
-//!   - `readback`: HOST_VISIBLE + HOST_CACHED. Anything the CPU reads.
-//! - Allocate every buffer block with `VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT`, so any piece has a GPU pointer.
-//! - Create one `VkBuffer` that covers the whole buffer block. A `Buffer` is then just offset + address.
-//! - Keep buffers and optimal-tiling images in separate blocks. Then `bufferImageGranularity` never matters.
-//! - Map upload and readback blocks once and keep them mapped.
-//! - A block serves one `Class`: same memory type, contents, usage and alignment. Every piece is a whole number of
-//!   alignment units, so nothing needs padding. `RangeAllocator` finds the pieces.
-//! - The first block of a class is small and the next ones double, up to `Options.block_size`.
-//! - What is larger than half a block gets its own `VkDeviceMemory`.
-//!
-//! For data rewritten every frame, take one large upload buffer and bump an offset inside it. That is faster than this.
-//!
-//! Watch out
-//! - Ask `vkGetDeviceBufferMemoryRequirements` and `vkGetDeviceImageMemoryRequirements` (core 1.3). They answer
-//!   before you create the object.
-//! - Respect `VkMemoryDedicatedRequirements`: some images want their own allocation.
-//! - Read `VK_EXT_memory_budget` before growing. Going over budget makes the driver page memory, and frames stutter.
-//!
-//! In Aura3D (C++ 0.13)
-//! - `engine/include/aura/Renderer/Vulkan/VkAura/VkMemory/` wraps VMA. The per-frame arena
-//!   (`engine/src/Renderer/Vulkan/VulkanResources.cpp`, `kStreamed`) asks for host-visible memory with
-//!   `HOST_ACCESS_SEQUENTIAL_WRITE`, which lands in resizable-BAR (device-local) memory when the GPU has it.
-//! - Measured with `benchmark_runtime vulkan arena` (12.8 MB a frame, RTX 4060 laptop): plain system RAM wrote 3.3x
-//!   faster on the CPU, but the frame took 24% longer, because the GPU read it over PCIe. Measure both kinds before
-//!   choosing for `upload`; do not trust the CPU-side number alone.
-//!
-//! Tools
-//! - std: `std.mem.Alignment` and `std.mem.alignForward` for offsets, `std.heap.MemoryPool` for the bookkeeping nodes.
-//! - OffsetAllocator (MIT, C++): constant-time, and it keeps its bookkeeping outside the memory it manages. That is what GPU
-//!   memory needs, because the CPU cannot write headers into it. A better model here than TLSF. It is one short file: read
-//!   it and write your own. https://github.com/sebbbi/OffsetAllocator
-//! - zig-offset-allocator (MIT): a Zig 0.17.1 port, very new and written with AI help. Good for comparing results with yours.
-//!   https://github.com/FarhollowGames/zig-offset-allocator
-//!
-//! Links
-//! - Memory: https://docs.vulkan.org/spec/latest/chapters/memory.html
-//! - Choosing memory types: https://docs.vulkan.org/guide/latest/memory_allocation.html
-//! - Vulkan Memory Allocator, the reference design: https://gpuopen-librariesandsdks.github.io/VulkanMemoryAllocator/html/
-//! - TLSF: http://www.gii.upv.es/tlsf/
-//! - Memory budget: https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_memory_budget.html
+//! For data rewritten every frame, bump an offset inside one large upload buffer instead: that is faster.
 
 const Heap = @This();
 
@@ -82,15 +40,14 @@ pub const Kind = enum {
     upload,
     /// The GPU writes, the CPU reads.
     readback,
-    /// For attachments that are never stored. Takes no memory at all on most mobile GPUs, and is like `gpu` elsewhere.
+    /// For attachments that are never stored. Free on most mobile GPUs, like `gpu` elsewhere.
     transient,
 };
 
 pub const Options = struct {
     /// How much to take from Vulkan at once, when a class keeps growing.
     block_size: vk.DeviceSize = 64 * 1024 * 1024,
-    /// Where `upload` memory goes. True: on the GPU, if the CPU can reach it there (resizable BAR). The GPU then reads
-    /// it faster, and the CPU writes it slower. Measure both for your data.
+    /// Puts `upload` memory on the GPU where possible: faster for the GPU to read, slower for the CPU to write.
     upload_on_gpu: bool = true,
 };
 
@@ -153,8 +110,7 @@ pub const Error = std.mem.Allocator.Error ||
     vk.DeviceWrapper.BindBufferMemoryError ||
     vk.DeviceWrapper.MapMemoryError;
 
-/// Takes no GPU memory yet. `device` must outlive the heap and must not move. Any thread may use the result, which must
-/// not move either. The caller calls `deinit`.
+/// Takes no GPU memory yet. `device` must outlive the heap, and neither may move. Any thread may use the heap.
 pub fn init(allocator: std.mem.Allocator, io: std.Io, device: *const Device, options: Options) Heap {
     const has_rays = device.capabilities.acceleration_structure;
     var self: Heap = .{
@@ -187,7 +143,7 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, device: *const Device, opt
     return self;
 }
 
-/// Returns all memory to Vulkan. Every buffer and image must be gone, and the GPU must be done with them.
+/// Every buffer and image must be gone, and the GPU done with them.
 pub fn deinit(self: *Heap) void {
     var leaked: u32 = 0;
     for (self.blocks.items) |block| {
@@ -199,8 +155,7 @@ pub fn deinit(self: *Heap) void {
     self.* = undefined;
 }
 
-/// Takes a piece of a buffer block. Most code wants `Buffer.init` instead. `alignment` is in bytes, a power of two.
-/// `extra_usage` is added to `buffer_usage`, and moves the piece to a block of its own class.
+/// Most code wants `Buffer.init` instead. `alignment` is a power of two. `extra_usage` is added to `buffer_usage`.
 pub fn allocateBuffer(
     self: *Heap,
     kind: Kind,
@@ -214,7 +169,6 @@ pub fn allocateBuffer(
         &.{ .p_create_info = &self.bufferInfo(size, usage) },
         &requirements,
     );
-    // The alignment in the answer is for binding the block, which starts at 0. Only the caller's matters inside it.
     return self.allocate(.{
         .kind = kind,
         .size = size,
@@ -226,8 +180,7 @@ pub fn allocateBuffer(
     });
 }
 
-/// Takes memory for `image` and does not bind it. Most code wants `Image.init` instead.
-/// `alone` gives it a `VkDeviceMemory` of its own.
+/// Most code wants `Image.init` instead. Does not bind the memory. `alone` gives the image its own allocation.
 pub fn allocateImage(
     self: *Heap,
     kind: Kind,
@@ -259,7 +212,7 @@ pub fn free(self: *Heap, allocation: Allocation) void {
     });
     if (block.live > 0) return;
 
-    // One empty block per class stays, so that a resource recreated every frame does not call Vulkan every frame.
+    // One empty block per class stays, so a resource recreated every frame does not allocate every frame.
     const keep = block.ranges != null and for (self.blocks.items) |other| {
         if (other != block and other.live == 0 and std.meta.eql(other.class, block.class)) break false;
     } else true;
@@ -297,9 +250,7 @@ const Request = struct {
     unit: vk.DeviceSize,
     type_bits: u32,
     contents: @FieldType(Class, "contents"),
-    /// The image to name in a dedicated allocation.
     dedicated_image: vk.Image,
-    /// Whether it must not share a block.
     alone: bool,
 };
 
@@ -313,7 +264,7 @@ fn allocate(self: *Heap, request: Request) Error!Allocation {
     var types: [vk.MAX_MEMORY_TYPES]u32 = undefined;
     const candidates = self.rankTypes(request.kind, request.type_bits, &types);
 
-    // First try to stay within every heap's budget. When nothing fits, going over it is still better than failing.
+    // Going over budget is slow, but still better than failing.
     for ([_]bool{ true, false }) |respect_budget| {
         for (candidates) |memory_type| {
             const class: Class = .{ .memory_type = memory_type, .unit = request.unit, .contents = request.contents };
@@ -356,8 +307,7 @@ fn takeRange(self: *Heap, block: *Block, units: u32, size: vk.DeviceSize) std.me
     return .{ .block = block, .offset = range.offset * block.class.unit, .size = size, .node = range.node };
 }
 
-/// `sole_owner` is null for a shared block. Otherwise the block is not divided, and the value is the image it is for,
-/// or `.null` for a buffer.
+/// `sole_owner` is null for a shared block. Otherwise it is the image the block is for, or `.null` for a buffer.
 fn createBlock(
     self: *Heap,
     class: Class,
@@ -422,14 +372,12 @@ fn createBlock(
 fn destroyBlock(self: *Heap, block: *Block) void {
     const vkd = self.device.proxy();
     vkd.destroyBuffer(block.buffer, null);
-    // This also unmaps it.
     vkd.freeMemory(block.memory, null);
     if (block.ranges) |*ranges| ranges.deinit(self.allocator);
     self.allocator.destroy(block);
 }
 
-/// The largest shared block for a memory type. Smaller on small heaps, such as the 256 MiB window without resizable
-/// BAR.
+/// The largest shared block for a memory type. Smaller on small heaps.
 fn blockLimit(self: *const Heap, memory_type: u32) vk.DeviceSize {
     const memory = &self.device.memory;
     return @min(self.options.block_size, memory.memory_heaps[memory.memory_types[memory_type].heap_index].size / 8);
@@ -454,7 +402,6 @@ fn rankTypes(self: *const Heap, kind: Kind, type_bits: u32, out: *[vk.MAX_MEMORY
                 .{ .device_local = true },
             },
         };
-    // These have rules of their own.
     const never: vk.MemoryPropertyFlags = .{
         .protected = true,
         .lazily_allocated = kind != .transient,
@@ -486,8 +433,7 @@ fn rankTypes(self: *const Heap, kind: Kind, type_bits: u32, out: *[vk.MAX_MEMORY
     return out[0..count];
 }
 
-/// All queue families share buffers. Unlike images, buffers do not get slower from it, and nobody has to transfer
-/// ownership.
+/// All queue families share buffers. Unlike images, buffers do not get slower from it.
 fn bufferInfo(self: *const Heap, size: vk.DeviceSize, usage: vk.BufferUsageFlags) vk.BufferCreateInfo {
     return .{
         .size = size,

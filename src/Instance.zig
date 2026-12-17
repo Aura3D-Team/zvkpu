@@ -1,14 +1,6 @@
 //! The `VkInstance`: the app's connection to Vulkan, plus its `vk.InstanceWrapper`.
 //!
-//! Holds: instance handle, `InstanceWrapper`, the debug messenger (debug builds), and which instance extensions
-//! were enabled.
-//!
-//! Links
-//! - Instances: https://docs.vulkan.org/spec/latest/chapters/initialization.html
-//! - Layer settings: https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_layer_settings.html
-//! - Validation layers: https://github.com/KhronosGroup/Vulkan-ValidationLayers/tree/main/docs
-//! - Synchronization validation: https://github.com/KhronosGroup/Vulkan-ValidationLayers/blob/main/docs/syncval_usage.md
-//! - GPU-assisted validation: https://github.com/KhronosGroup/Vulkan-ValidationLayers/blob/main/docs/gpu_validation.md
+//! Holds the instance handle, the wrapper, the debug messenger (when validation is on) and the enabled instance extensions.
 
 const Instance = @This();
 

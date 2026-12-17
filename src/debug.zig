@@ -6,13 +6,8 @@
 //! defer debug.endLabel(cb.cmd);
 //! ```
 //!
-//! Without `Capabilities.debug_utils`, as in release builds, names and labels do nothing, so call them unconditionally.
+//! Without `Capabilities.debug_utils`, names and labels do nothing, so call them unconditionally.
 //! For a crash on the GPU, see `Device.logFaults`.
-//!
-//! Links
-//! - Debug utils: https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_debug_utils.html
-//! - Khronos sample: https://github.com/KhronosGroup/Vulkan-Samples/tree/main/samples/extensions/debug_utils
-//! - RenderDoc: https://renderdoc.org/docs/index.html
 
 const std = @import("std");
 const vk = @import("vulkan");

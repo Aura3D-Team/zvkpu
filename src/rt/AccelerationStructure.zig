@@ -1,25 +1,19 @@
 //! The tree the GPU searches to find what a ray hits. Needs `Capabilities.acceleration_structure`.
 //!
-//! Two levels: a bottom level holds the triangles of one mesh, built once; a top level holds instances, each a
-//! transform and a bottom level's `address`, rebuilt every frame. Builds run on the GPU:
+//! A bottom level holds the triangles of one mesh, built once. A top level holds instances (a transform and a bottom
+//! level's `address`), rebuilt every frame. Builds run on the GPU:
 //!
 //! ```zig
-//! const what: AccelerationStructure.Build = .{ .kind = .bottom, .geometries = &.{geometry}, .counts = &.{triangle_count} };
+//! const what: AccelerationStructure.Build = .{ .kind = .bottom, .geometries = &.{geometry}, .counts = &.{count} };
 //! const sizes = AccelerationStructure.sizes(device, what);
 //! var blas: AccelerationStructure = try .init(heap, .bottom, sizes.acceleration_structure_size);
 //! var scratch = try AccelerationStructure.scratch(heap, sizes.build_scratch_size);
 //! blas.build(cb.cmd, what, scratch.address);
 //! sync.barrier(cb.cmd, .acceleration_structure_build, .acceleration_structure_build); // before the top level reads it
-//! // free `scratch` once the queue passed this submission
 //! ```
 //!
-//! A mesh that moves a little, such as a skinned character, is cheaper to `refit` than to build again. A mesh that never
-//! changes takes about half the memory after compaction: see `Compaction`.
-//!
-//! Links
-//! - Guide: https://docs.vulkan.org/guide/latest/extensions/ray_tracing.html
-//! - Specification: https://docs.vulkan.org/spec/latest/chapters/accelstructures.html
-//! - Build best practices: https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/
+//! Free `scratch` once the queue passed this submission. A mesh that moves a little is cheaper to `refit`; one that never
+//! changes takes about half the memory after compaction (see `Compaction`).
 
 const AccelerationStructure = @This();
 
@@ -201,9 +195,8 @@ pub fn build(self: *const AccelerationStructure, cmd: vk.CommandBufferProxy, wha
     self.recordBuild(cmd, what, scratch_address, .build_khr);
 }
 
-/// Moves the existing tree to new vertices, boxes or instances, in place. Much cheaper than `build`, but tracing slows
-/// down as things move away from where they were built, so build again now and then. `what` must be as in `build`,
-/// with the same counts and with `allow_update_khr`; only the data may differ. Needs `update_scratch_size` of scratch.
+/// Moves the existing tree to new vertices, boxes or instances, in place. Cheaper than `build`, but tracing slows down
+/// as things move away, so build again now and then. `what` is as in `build` with `allow_update_khr`; only data differs.
 pub fn refit(self: *const AccelerationStructure, cmd: vk.CommandBufferProxy, what: Build, scratch_address: vk.DeviceAddress) void {
     std.debug.assert(what.flags != null and what.flags.?.allow_update_khr);
     self.recordBuild(cmd, what, scratch_address, .update_khr);
