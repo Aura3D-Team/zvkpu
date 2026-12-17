@@ -1,12 +1,12 @@
 //! The instance, adapter, device and queue, and every call that may fail.
 //!
 //! WebGPU reports mistakes through callbacks. Here they become log lines, and `error.Rejected` from the call that made
-//! them.
+//! them: see `scoped`.
 //!
 //! The adapter must be able to present to the window, so the surface comes between the two steps:
 //!
 //! ```zig
-//! var device: wgpu.Device = try .init(.{ .window = window });
+//! var device: wgpu.Device = try .init(io, .{ .window = window });
 //! defer device.deinit();
 //! var surface: wgpu.Surface = try .init(&device, window);
 //! defer surface.deinit();
@@ -19,6 +19,7 @@ const std = @import("std");
 const core = @import("core.zig");
 const c = core.c;
 const NativeWindow = @import("../surface.zig").NativeWindow;
+const Serial = @import("../Serial.zig");
 
 const log = std.log.scoped(.zvkpu_wgpu);
 
@@ -29,6 +30,9 @@ handle: c.WGPUDevice,
 queue: c.WGPUQueue,
 /// The driver took the device away. Set from any thread.
 is_lost: std.atomic.Value(bool),
+/// wgpu-native keeps one error scope stack per device, so scoped calls take turns.
+serial: Serial,
+io: std.Io,
 
 pub const InstanceOptions = struct {
     /// The APIs it may run on.
@@ -59,7 +63,7 @@ pub const optional_features = [_]c.WGPUFeatureName{
 };
 
 /// Makes the instance. The caller calls `deinit`, also when `open` fails.
-pub fn init(options: InstanceOptions) error{NoAdapter}!Device {
+pub fn init(io: std.Io, options: InstanceOptions) error{NoAdapter}!Device {
     c.wgpuSetLogCallback(onLog, null);
     c.wgpuSetLogLevel(c.WGPULogLevel_Warn);
     const extras: c.WGPUInstanceExtras = .{
@@ -73,6 +77,8 @@ pub fn init(options: InstanceOptions) error{NoAdapter}!Device {
         .handle = null,
         .queue = null,
         .is_lost = .init(false),
+        .serial = .{},
+        .io = io,
     };
 }
 
@@ -128,19 +134,15 @@ pub fn has(self: *const Device, feature: c.WGPUFeatureName) bool {
 
 /// `wgpuDeviceCreate<kind>`: `device.create("Sampler", &.{ ... })`. The caller releases the result.
 pub fn create(
-    self: *const Device,
+    self: *Device,
     comptime kind: []const u8,
     descriptor: *const @field(c, "WGPU" ++ kind ++ "Descriptor"),
 ) core.Error!@field(c, "WGPU" ++ kind) {
-    self.pushErrors();
-    const object = @field(c, "wgpuDeviceCreate" ++ kind)(self.handle, descriptor);
-    errdefer core.release(object);
-    try self.popErrors();
-    return object;
+    return self.scoped(@field(c, "wgpuDeviceCreate" ++ kind), .{ self.handle, descriptor });
 }
 
 /// The caller releases it.
-pub fn createShader(self: *const Device, wgsl: []const u8) core.Error!c.WGPUShaderModule {
+pub fn createShader(self: *Device, wgsl: []const u8) core.Error!c.WGPUShaderModule {
     const source: c.WGPUShaderSourceWGSL = .{
         .chain = .{ .sType = c.WGPUSType_ShaderSourceWGSL },
         .code = core.text(wgsl),
@@ -148,42 +150,68 @@ pub fn createShader(self: *const Device, wgsl: []const u8) core.Error!c.WGPUShad
     return self.create("ShaderModule", &.{ .nextInChain = @constCast(&source.chain) });
 }
 
-/// Catches what goes wrong on this thread until `popErrors`.
-pub fn pushErrors(self: *const Device) void {
-    c.wgpuDevicePushErrorScope(self.handle, c.WGPUErrorFilter_OutOfMemory);
-    c.wgpuDevicePushErrorScope(self.handle, c.WGPUErrorFilter_Validation);
+/// Runs `function` and returns `error.Rejected` or `error.OutOfMemory` when WebGPU reported a mistake meanwhile, after
+/// releasing what it made. A scope catches the mistakes of every thread, so scoped calls take turns: keep them short.
+pub fn scoped(
+    self: *Device,
+    comptime function: anytype,
+    args: std.meta.ArgsTuple(@TypeOf(function)),
+) core.Error!@typeInfo(@TypeOf(function)).@"fn".return_type.? {
+    const Result = @typeInfo(@TypeOf(function)).@"fn".return_type.?;
+    const Turn = struct {
+        result: Result,
+        errors: core.Error!void,
+
+        fn run(device: *const Device, call_args: @TypeOf(args)) @This() {
+            c.wgpuDevicePushErrorScope(device.handle, c.WGPUErrorFilter_OutOfMemory);
+            c.wgpuDevicePushErrorScope(device.handle, c.WGPUErrorFilter_Validation);
+            const result = @call(.auto, function, call_args);
+            return .{ .result = result, .errors = device.popErrors() };
+        }
+    };
+    const turn = self.serial.call(self.io, Turn.run, .{ self, args });
+    turn.errors catch |err| {
+        if (comptime core.isObject(Result)) core.release(turn.result);
+        return err;
+    };
+    return turn.result;
 }
 
-pub fn popErrors(self: *const Device) core.Error!void {
+fn popErrors(self: *const Device) core.Error!void {
     var answer: Answer = .{};
     for (0..2) |_| _ = c.wgpuDevicePopErrorScope(self.handle, .{
         .mode = c.WGPUCallbackMode_AllowSpontaneous,
         .callback = onScope,
         .userdata1 = &answer,
     });
-    while (answer.pending > 0) _ = c.wgpuDevicePoll(self.handle, 0, null);
-    if (answer.failure) |failure| return failure;
+    while (answer.pending.load(.acquire) > 0) _ = c.wgpuDevicePoll(self.handle, 0, null);
+    return switch (@as(Answer.Failure, @fromBackingInt(@intCast(answer.failure.load(.acquire))))) {
+        .none => {},
+        .rejected => error.Rejected,
+        .out_of_memory => error.OutOfMemory,
+    };
 }
 
 pub const max_encoders = 64;
 
 /// Finishes the encoders and runs them in this order. The caller still releases them. Returns the ticket for `wait`.
 pub fn submit(
-    self: *const Device,
+    self: *Device,
     encoders: []const c.WGPUCommandEncoder,
 ) (core.Error || error{ DeviceLost, TooManyEncoders })!u64 {
     var commands: [max_encoders]c.WGPUCommandBuffer = undefined;
     if (encoders.len > commands.len) return error.TooManyEncoders;
-    self.pushErrors();
-    for (encoders, commands[0..encoders.len]) |encoder, *command| command.* = c.wgpuCommandEncoderFinish(encoder, &.{});
+    const finished = self.scoped(finish, .{ encoders, commands[0..encoders.len] });
     defer for (commands[0..encoders.len]) |command| core.release(command);
     // Submitting a rejected command buffer ends the program.
-    try self.popErrors();
-    self.pushErrors();
-    const ticket = c.wgpuQueueSubmitForIndex(self.queue, encoders.len, &commands);
-    try self.popErrors();
+    try finished;
+    const ticket = try self.scoped(c.wgpuQueueSubmitForIndex, .{ self.queue, encoders.len, &commands });
     if (self.is_lost.load(.acquire)) return error.DeviceLost;
     return ticket;
+}
+
+fn finish(encoders: []const c.WGPUCommandEncoder, commands: []c.WGPUCommandBuffer) void {
+    for (encoders, commands) |encoder, *command| command.* = c.wgpuCommandEncoderFinish(encoder, &.{});
 }
 
 /// Waits until the GPU finished the submission with this ticket.
@@ -192,18 +220,64 @@ pub fn wait(self: *const Device, ticket: u64) error{DeviceLost}!void {
     if (self.is_lost.load(.acquire)) return error.DeviceLost;
 }
 
-/// Waits for the GPU, then shows the first `size` bytes of a `MapRead` buffer. Undo it with `wgpuBufferUnmap`.
-pub fn map(self: *const Device, buffer: c.WGPUBuffer, size: usize) error{DeviceLost}![]const u8 {
-    var status: ?c.WGPUMapAsyncStatus = null;
-    _ = c.wgpuBufferMapAsync(buffer, c.WGPUMapMode_Read, 0, size, .{
-        .mode = c.WGPUCallbackMode_AllowSpontaneous,
-        .callback = onMapped,
-        .userdata1 = &status,
-    });
-    while (status == null) _ = c.wgpuDevicePoll(self.handle, 1, null);
-    if (status != c.WGPUMapAsyncStatus_Success) return error.DeviceLost;
-    const bytes: [*]const u8 = @ptrCast(c.wgpuBufferGetConstMappedRange(buffer, 0, size));
-    return bytes[0..size];
+/// How far the map of one `MapRead` buffer got. The callback writes it, maybe from another thread, so keep it at one
+/// address while a map is pending. wgpu-native lacks `wgpuBufferGetMapState`.
+pub const Mapping = struct {
+    state: std.atomic.Value(State) = .init(.unmapped),
+
+    pub const State = enum(u8) { unmapped, pending, mapped, failed };
+};
+
+/// Waits for the GPU, then shows the first `size` bytes of the buffer. Undo it with `unmap`. Not on the web, where only
+/// `tryMap` works.
+pub fn map(
+    self: *Device,
+    buffer: c.WGPUBuffer,
+    size: usize,
+    mapping: *Mapping,
+) error{ DeviceLost, Rejected }![]const u8 {
+    while (true) {
+        if (try self.tryMap(buffer, size, mapping)) |bytes| return bytes;
+        _ = c.wgpuDevicePoll(self.handle, 1, null);
+    }
+}
+
+/// `map` without waiting: null until the work submitted before the first call is done. Call it again later, as once a
+/// frame.
+pub fn tryMap(
+    self: *Device,
+    buffer: c.WGPUBuffer,
+    size: usize,
+    mapping: *Mapping,
+) error{ DeviceLost, Rejected }!?[]const u8 {
+    if (mapping.state.load(.acquire) == .unmapped) {
+        mapping.state.store(.pending, .release);
+        _ = c.wgpuBufferMapAsync(buffer, c.WGPUMapMode_Read, 0, size, .{
+            .mode = c.WGPUCallbackMode_AllowSpontaneous,
+            .callback = onMapped,
+            .userdata1 = mapping,
+        });
+    }
+    _ = c.wgpuDevicePoll(self.handle, 0, null);
+    if (self.is_lost.load(.acquire)) return error.DeviceLost;
+    switch (mapping.state.load(.acquire)) {
+        .unmapped, .pending => return null,
+        .failed => {
+            mapping.state.store(.unmapped, .release);
+            return error.Rejected;
+        },
+        .mapped => {
+            const bytes: [*]const u8 = @ptrCast(c.wgpuBufferGetConstMappedRange(buffer, 0, size));
+            return bytes[0..size];
+        },
+    }
+}
+
+/// Undoes `map` and `tryMap`, and cancels a map still pending. Do it before releasing the buffer.
+pub fn unmap(buffer: c.WGPUBuffer, mapping: *Mapping) void {
+    // A pending map calls back from inside `wgpuBufferUnmap`.
+    if (mapping.state.load(.acquire) != .unmapped) c.wgpuBufferUnmap(buffer);
+    mapping.state.store(.unmapped, .release);
 }
 
 fn displayOf(window: NativeWindow) c.WGPUNativeDisplayHandle {
@@ -219,7 +293,14 @@ fn displayOf(window: NativeWindow) c.WGPUNativeDisplayHandle {
 
 // Callbacks
 
-const Answer = struct { pending: u32 = 2, failure: ?core.Error = null };
+/// Callbacks may run on another thread.
+const Answer = struct {
+    pending: std.atomic.Value(u32) = .init(2),
+    /// The worse one wins.
+    failure: std.atomic.Value(u8) = .init(@backingInt(Failure.none)),
+
+    const Failure = enum(u8) { none, rejected, out_of_memory };
+};
 
 fn onScope(
     _: c.WGPUPopErrorScopeStatus,
@@ -229,10 +310,11 @@ fn onScope(
     _: ?*anyopaque,
 ) callconv(.c) void {
     const answer: *Answer = @ptrCast(@alignCast(userdata));
-    answer.pending -= 1;
+    defer _ = answer.pending.fetchSub(1, .release);
     if (kind == c.WGPUErrorType_NoError) return;
     log.err("{s}", .{core.slice(message)});
-    answer.failure = if (kind == c.WGPUErrorType_OutOfMemory) error.OutOfMemory else error.Rejected;
+    const failure: Answer.Failure = if (kind == c.WGPUErrorType_OutOfMemory) .out_of_memory else .rejected;
+    _ = answer.failure.fetchMax(@backingInt(failure), .release);
 }
 
 fn onAdapter(
@@ -275,12 +357,18 @@ fn onDeviceLost(
 
 fn onMapped(
     status: c.WGPUMapAsyncStatus,
-    _: c.WGPUStringView,
+    message: c.WGPUStringView,
     userdata: ?*anyopaque,
     _: ?*anyopaque,
 ) callconv(.c) void {
-    const result: *?c.WGPUMapAsyncStatus = @ptrCast(@alignCast(userdata));
-    result.* = status;
+    const mapping: *Mapping = @ptrCast(@alignCast(userdata));
+    mapping.state.store(switch (status) {
+        c.WGPUMapAsyncStatus_Success => .mapped,
+        c.WGPUMapAsyncStatus_Error => .failed,
+        // Cancelled by `unmap` or by the end of the instance.
+        else => .unmapped,
+    }, .release);
+    if (status == c.WGPUMapAsyncStatus_Error) log.err("map: {s}", .{core.slice(message)});
 }
 
 fn onError(

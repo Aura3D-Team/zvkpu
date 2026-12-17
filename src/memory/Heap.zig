@@ -1,8 +1,13 @@
-//! Takes a few large blocks of GPU memory and hands out pieces of them. Vulkan's own allocations are slow, and many
-//! drivers allow only 4096 of them.
+//! Takes a few large blocks of GPU memory and hands out pieces of them, from any thread, with atomics only. Vulkan's
+//! own allocations are slow, and many drivers allow only 4096 of them.
+//!
+//! Sizes are rounded up into classes 12.5% apart, kept apart by memory type, alignment and contents. A class cuts its
+//! blocks into equal slots. A slot comes from the class's free list, a lock-free stack, or else from the end of its
+//! newest block, by one atomic add. `free` pushes it back. Nothing is joined or moved, and blocks stay until `deinit`:
+//! speed comes first, and at most 12.5% of a slot goes unused.
 //!
 //! One `VkBuffer` covers each buffer block, so a `Buffer` is only an offset and an address. Images have blocks of their
-//! own. Anything larger than half a block gets its own allocation.
+//! own. Anything larger than half a block gets its own allocation, which `free` gives back at once.
 //!
 //! For data rewritten every frame, bump an offset inside one large upload buffer instead: that is faster.
 
@@ -11,27 +16,41 @@ const Heap = @This();
 const std = @import("std");
 const vk = @import("vulkan");
 const Device = @import("../Device.zig");
-const RangeAllocator = @import("RangeAllocator.zig");
 
 const log = std.log.scoped(.zvkpu_memory);
 
 /// The smallest piece of a buffer block. It also satisfies every offset alignment Vulkan has for buffers.
 const min_buffer_unit = 256;
 const min_image_unit = 4096;
-/// The first block of a class is this much smaller than `Options.block_size`, as a power of two.
-const first_block_shift = 3;
+/// The first block of a class has room for this many slots, and at least `min_first_block` bytes. Each next block
+/// is twice as large, up to `Options.block_size`.
+const first_block_slots = 16;
+const min_first_block = 1024 * 1024;
+/// More classes than an app has sizes, memory types and alignments together.
+const class_bits = 10;
+const max_classes = 1 << class_bits;
+/// A slot id is its block's index in the class, then the slot's index in the block.
+const slot_bits = 25;
+const max_blocks = 64;
+/// Sizes in a class differ by at most 1/8.
+const mantissa_bits = 3;
 
 device: *const Device,
+/// Thread-safe.
 allocator: std.mem.Allocator,
-io: std.Io,
-mutex: std.Io.Mutex,
-blocks: std.ArrayList(*Block),
+/// Found by `Class.key`. An entry only goes from null to a class.
+classes: [max_classes]std.atomic.Value(?*Class),
 options: Options,
 /// What every buffer can be used for.
 buffer_usage: vk.BufferUsageFlags,
 /// The queue families that share buffers, each once.
 families: [3]u32,
 family_count: u32,
+/// Allocations not freed yet.
+live: std.atomic.Value(u32),
+block_count: std.atomic.Value(u32),
+reserved: std.atomic.Value(vk.DeviceSize),
+used: std.atomic.Value(vk.DeviceSize),
 
 pub const Kind = enum {
     /// Fast for the GPU. Textures, meshes, render targets.
@@ -45,7 +64,7 @@ pub const Kind = enum {
 };
 
 pub const Options = struct {
-    /// How much to take from Vulkan at once, when a class keeps growing.
+    /// The largest block a class takes from Vulkan at once.
     block_size: vk.DeviceSize = 64 * 1024 * 1024,
     /// Puts `upload` memory on the GPU where possible: faster for the GPU to read, slower for the CPU to write.
     upload_on_gpu: bool = true,
@@ -57,15 +76,14 @@ pub const Allocation = struct {
     /// In bytes, from the start of the block.
     offset: vk.DeviceSize,
     size: vk.DeviceSize,
-    /// Null when the whole block belongs to this allocation.
-    node: ?u32,
+    /// The slot's id in `block.class`. Null when the whole block belongs to this allocation.
+    slot: ?u32,
 };
 
 /// One `VkDeviceMemory`.
 pub const Block = struct {
     memory: vk.DeviceMemory,
     size: vk.DeviceSize,
-    class: Class,
     /// Covers the whole block. Null in image blocks.
     buffer: vk.Buffer,
     /// The GPU address of `buffer`.
@@ -73,26 +91,38 @@ pub const Block = struct {
     /// Set when the CPU can reach the memory.
     mapped: ?[*]align(min_map_alignment) u8,
     /// Null when the block has a single owner.
-    ranges: ?RangeAllocator,
-    live: u32,
+    class: ?*Class,
+    /// Slots handed out from the end. Goes past `next_free.len` when threads race for the last one.
+    bump: std.atomic.Value(u32),
+    /// For each slot on the free list, the id + 1 of the slot below it, or 0 at the bottom.
+    next_free: []std.atomic.Value(u32),
 };
 
 /// Vulkan guarantees at least this for mapped pointers.
 pub const min_map_alignment = 64;
 
-/// Only allocations of the same class share a block.
+/// Equal slots of one size, memory type, alignment and contents.
 pub const Class = struct {
+    key: u64,
     memory_type: u32,
-    /// The size of a unit in `Block.ranges`, in bytes.
-    unit: vk.DeviceSize,
-    contents: union(enum) { buffer: vk.BufferUsageFlags, image },
+    contents: Contents,
+    /// In bytes. Also the alignment of every slot.
+    slot_size: vk.DeviceSize,
+    /// The top of the free list: a count of changes in the high half, against ABA, and the slot's id + 1 in the low.
+    free: std.atomic.Value(u64),
+    /// Oldest first. Only the newest of the first `count` still has slots at its end.
+    blocks: [max_blocks]std.atomic.Value(?*Block),
+    count: std.atomic.Value(u32),
 };
+
+/// What the blocks of a class hold.
+pub const Contents = union(enum) { buffer: vk.BufferUsageFlags, image };
 
 pub const Stats = struct {
     blocks: u32,
     /// Bytes taken from Vulkan.
     reserved: vk.DeviceSize,
-    /// Bytes handed out.
+    /// Bytes handed out, slots counted whole.
     used: vk.DeviceSize,
 };
 
@@ -110,15 +140,14 @@ pub const Error = std.mem.Allocator.Error ||
     vk.DeviceWrapper.BindBufferMemoryError ||
     vk.DeviceWrapper.MapMemoryError;
 
-/// Takes no GPU memory yet. `device` must outlive the heap, and neither may move. Any thread may use the heap.
-pub fn init(allocator: std.mem.Allocator, io: std.Io, device: *const Device, options: Options) Heap {
+/// Takes no GPU memory yet. `device` must outlive the heap, and neither may move. Any thread may use the heap, so
+/// `allocator` must be thread-safe. Nothing waits, so the heap needs no `std.Io`.
+pub fn init(allocator: std.mem.Allocator, _: std.Io, device: *const Device, options: Options) Heap {
     const has_rays = device.capabilities.acceleration_structure;
     var self: Heap = .{
         .device = device,
         .allocator = allocator,
-        .io = io,
-        .mutex = .init,
-        .blocks = .empty,
+        .classes = @splat(.init(null)),
         .options = options,
         .buffer_usage = .{
             .shader_device_address = true,
@@ -134,6 +163,10 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, device: *const Device, opt
         },
         .families = undefined,
         .family_count = 0,
+        .live = .init(0),
+        .block_count = .init(0),
+        .reserved = .init(0),
+        .used = .init(0),
     };
     const queues = device.queues;
     for ([_]?Device.FamilyQueue{ queues.graphics, queues.compute, queues.transfer }) |maybe_queue| {
@@ -144,15 +177,15 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, device: *const Device, opt
     return self;
 }
 
-/// Every buffer and image must be gone, and the GPU done with them.
+/// Every buffer and image must be gone, and the GPU done with them. No other thread may use the heap meanwhile.
 pub fn deinit(self: *Heap) void {
-    var leaked: u32 = 0;
-    for (self.blocks.items) |block| {
-        leaked += block.live;
-        self.destroyBlock(block);
-    }
+    const leaked = self.live.load(.acquire);
     if (leaked > 0) log.warn("{d} allocations were never freed", .{leaked});
-    self.blocks.deinit(self.allocator);
+    for (&self.classes) |*entry| {
+        const class = entry.load(.acquire) orelse continue;
+        for (&class.blocks) |*slot| if (slot.load(.acquire)) |block| self.destroyBlock(block);
+        self.allocator.destroy(class);
+    }
     self.* = undefined;
 }
 
@@ -202,38 +235,29 @@ pub fn allocateImage(
 
 /// The GPU must be done with the memory.
 pub fn free(self: *Heap, allocation: Allocation) void {
-    self.mutex.lockUncancelable(self.io);
-    defer self.mutex.unlock(self.io);
-
+    _ = self.live.fetchSub(1, .monotonic);
     const block = allocation.block;
-    block.live -= 1;
-    if (block.ranges) |*ranges| ranges.free(.{
-        .offset = @intCast(allocation.offset / block.class.unit),
-        .node = allocation.node.?,
-    });
-    if (block.live > 0) return;
-
-    // One empty block per class stays, so a resource recreated every frame does not allocate every frame.
-    const keep = block.ranges != null and for (self.blocks.items) |other| {
-        if (other != block and other.live == 0 and std.meta.eql(other.class, block.class)) break false;
-    } else true;
-    if (keep) return;
-
-    const index = std.mem.indexOfScalar(*Block, self.blocks.items, block).?;
-    _ = self.blocks.swapRemove(index);
-    self.destroyBlock(block);
+    const class = block.class orelse {
+        _ = self.used.fetchSub(block.size, .monotonic);
+        self.destroyBlock(block);
+        return;
+    };
+    _ = self.used.fetchSub(class.slot_size, .monotonic);
+    const id = allocation.slot.?;
+    var top = class.free.load(.monotonic);
+    while (true) {
+        block.next_free[id & slot_mask].store(@truncate(top), .monotonic);
+        const changed = (top >> 32) +% 1;
+        top = class.free.cmpxchgWeak(top, changed << 32 | (id + 1), .release, .monotonic) orelse return;
+    }
 }
 
-pub fn stats(self: *Heap) Stats {
-    self.mutex.lockUncancelable(self.io);
-    defer self.mutex.unlock(self.io);
-
-    var result: Stats = .{ .blocks = @intCast(self.blocks.items.len), .reserved = 0, .used = 0 };
-    for (self.blocks.items) |block| {
-        result.reserved += block.size;
-        result.used += block.size - if (block.ranges) |ranges| ranges.free_units * block.class.unit else 0;
-    }
-    return result;
+pub fn stats(self: *const Heap) Stats {
+    return .{
+        .blocks = self.block_count.load(.monotonic),
+        .reserved = self.reserved.load(.monotonic),
+        .used = self.used.load(.monotonic),
+    };
 }
 
 /// The budget of one of `device.memory.memory_heaps`. Null without VK_EXT_memory_budget.
@@ -245,12 +269,14 @@ pub fn budget(self: *const Heap, memory_heap: u32) ?Budget {
     return .{ .used = budgets.heap_usage[memory_heap], .available = budgets.heap_budget[memory_heap] };
 }
 
+const slot_mask = (1 << slot_bits) - 1;
+
 const Request = struct {
     kind: Kind,
     size: vk.DeviceSize,
     unit: vk.DeviceSize,
     type_bits: u32,
-    contents: @FieldType(Class, "contents"),
+    contents: Contents,
     dedicated_image: vk.Image,
     alone: bool,
 };
@@ -259,20 +285,18 @@ fn allocate(self: *Heap, request: Request) Error!Allocation {
     std.debug.assert(request.size > 0);
     std.debug.assert(std.math.isPowerOfTwo(request.unit));
 
-    self.mutex.lockUncancelable(self.io);
-    defer self.mutex.unlock(self.io);
-
     var types: [vk.MAX_MEMORY_TYPES]u32 = undefined;
     const candidates = self.rankTypes(request.kind, request.type_bits, &types);
 
     // Going over budget is slow, but still better than failing.
     for ([_]bool{ true, false }) |respect_budget| {
         for (candidates) |memory_type| {
-            const class: Class = .{ .memory_type = memory_type, .unit = request.unit, .contents = request.contents };
-            return self.allocateFrom(class, request, respect_budget) catch |err| switch (err) {
+            const allocation = self.allocateFrom(memory_type, request, respect_budget) catch |err| switch (err) {
                 error.OutOfDeviceMemory => continue,
                 else => return err,
             };
+            _ = self.live.fetchAdd(1, .monotonic);
+            return allocation;
         }
     }
     log.warn("no memory left for {d} bytes of {t}", .{ request.size, request.kind });
@@ -280,93 +304,174 @@ fn allocate(self: *Heap, request: Request) Error!Allocation {
 }
 
 /// `error.OutOfDeviceMemory` here means that another memory type may still work.
-fn allocateFrom(self: *Heap, class: Class, request: Request, respect_budget: bool) Error!Allocation {
-    const limit = self.blockLimit(class.memory_type);
-    if (request.alone or request.size > limit / 2) {
-        const block = try self.createBlock(class, request.size, request.dedicated_image, respect_budget);
-        block.live = 1;
-        return .{ .block = block, .offset = 0, .size = request.size, .node = null };
+fn allocateFrom(self: *Heap, memory_type: u32, request: Request, respect_budget: bool) Error!Allocation {
+    const limit = self.blockLimit(memory_type);
+    if (!request.alone and request.size <= limit / 2) {
+        const units: u32 = @intCast(std.math.divCeil(vk.DeviceSize, request.size, request.unit) catch unreachable);
+        const bin = binRoundUp(units);
+        const slot_size = @as(vk.DeviceSize, binSize(bin)) * request.unit;
+        if (slot_size <= limit / 2) {
+            const class = try self.classFor(memory_type, request, bin, slot_size);
+            if (try self.takeSlot(class, limit, respect_budget)) |taken| {
+                _ = self.used.fetchAdd(slot_size, .monotonic);
+                return .{ .block = taken.block, .offset = taken.offset, .size = request.size, .slot = taken.slot };
+            }
+        }
     }
-
-    const units: u32 = @intCast(std.mem.alignForward(vk.DeviceSize, request.size, class.unit) / class.unit);
-    var siblings: u32 = 0;
-    for (self.blocks.items) |block| {
-        if (block.ranges == null or !std.meta.eql(block.class, class)) continue;
-        siblings += 1;
-        if (try self.takeRange(block, units, request.size)) |allocation| return allocation;
-    }
-
-    const shift: u6 = @intCast(first_block_shift -| siblings);
-    const size = std.mem.alignForward(vk.DeviceSize, @max(limit >> shift, request.size * 2), class.unit);
-    const block = try self.createBlock(class, size, null, respect_budget);
-    return (try self.takeRange(block, units, request.size)).?;
+    const image = request.dedicated_image;
+    const block = try self.createBlock(memory_type, request.contents, request.size, image, respect_budget);
+    _ = self.used.fetchAdd(request.size, .monotonic);
+    return .{ .block = block, .offset = 0, .size = request.size, .slot = null };
 }
 
-fn takeRange(self: *Heap, block: *Block, units: u32, size: vk.DeviceSize) std.mem.Allocator.Error!?Allocation {
-    const range = try block.ranges.?.allocate(self.allocator, units) orelse return null;
-    block.live += 1;
-    return .{ .block = block, .offset = range.offset * block.class.unit, .size = size, .node = range.node };
+/// The class of `bin`, made on first use.
+fn classFor(self: *Heap, memory_type: u32, request: Request, bin: u32, slot_size: vk.DeviceSize) Error!*Class {
+    const usage: u64 = switch (request.contents) {
+        .buffer => |usage| usage.toInt(),
+        .image => 0,
+    };
+    const key = usage | @as(u64, memory_type) << 32 | @as(u64, @intFromBool(request.contents == .image)) << 37 |
+        @as(u64, std.math.log2_int(vk.DeviceSize, request.unit)) << 38 | @as(u64, bin) << 44 | 1 << 63;
+
+    var index: usize = @intCast((key *% 0x9e37_79b9_7f4a_7c15) >> (64 - class_bits));
+    var made: ?*Class = null;
+    defer if (made) |class| self.allocator.destroy(class);
+    for (0..max_classes) |_| {
+        const entry = &self.classes[index];
+        const found = entry.load(.acquire) orelse found: {
+            const class = made orelse try self.allocator.create(Class);
+            made = null;
+            class.* = .{
+                .key = key,
+                .memory_type = memory_type,
+                .contents = request.contents,
+                .slot_size = slot_size,
+                .free = .init(0),
+                .blocks = @splat(.init(null)),
+                .count = .init(0),
+            };
+            // Another thread may have filled the entry first: then keep the class for the next one.
+            const other = entry.cmpxchgStrong(null, class, .acq_rel, .acquire) orelse return class;
+            made = class;
+            break :found other.?;
+        };
+        if (found.key == key) return found;
+        index = (index + 1) % max_classes;
+    }
+    log.warn("more than {d} memory classes", .{max_classes});
+    return error.OutOfDeviceMemory;
 }
 
-/// `sole_owner` is null for a shared block. Otherwise it is the image the block is for, or `.null` for a buffer.
+/// Null when the class has no room for more blocks.
+fn takeSlot(self: *Heap, class: *Class, limit: vk.DeviceSize, respect_budget: bool) Error!?Allocation {
+    while (true) {
+        var top = class.free.load(.acquire);
+        while (@as(u32, @truncate(top)) != 0) {
+            const id: u32 = @as(u32, @truncate(top)) - 1;
+            const block = class.blocks[id >> slot_bits].load(.acquire).?;
+            const below: u64 = block.next_free[id & slot_mask].load(.monotonic);
+            const changed = (top >> 32) +% 1;
+            top = class.free.cmpxchgWeak(top, changed << 32 | below, .acquire, .acquire) orelse
+                return slotAllocation(class, block, id);
+        }
+
+        const count = class.count.load(.acquire);
+        if (count > 0) {
+            const block = class.blocks[count - 1].load(.acquire).?;
+            const slot = block.bump.fetchAdd(1, .monotonic);
+            if (slot < block.next_free.len) return slotAllocation(class, block, (count - 1) << slot_bits | slot);
+        }
+        if (count == max_blocks) return null;
+        // Another thread added the next block, but did not count it yet.
+        if (class.blocks[count].load(.monotonic) != null) {
+            _ = class.count.cmpxchgStrong(count, count + 1, .release, .monotonic);
+            continue;
+        }
+
+        const first = @max(class.slot_size * first_block_slots, min_first_block);
+        const target = @min(limit, first << @intCast(@min(count, 16)));
+        const slots = @min(@max(2, target / class.slot_size), 1 << slot_bits);
+        const size = slots * class.slot_size;
+        const block = try self.createBlock(class.memory_type, class.contents, size, .null, respect_budget);
+        block.class = class;
+        block.next_free = self.allocator.alloc(std.atomic.Value(u32), @intCast(slots)) catch |err| {
+            self.destroyBlock(block);
+            return err;
+        };
+        // The first slot is ours before anybody sees the block.
+        block.bump = .init(1);
+        if (class.blocks[count].cmpxchgStrong(null, block, .release, .monotonic) == null) {
+            _ = class.count.cmpxchgStrong(count, count + 1, .release, .monotonic);
+            return slotAllocation(class, block, count << slot_bits);
+        }
+        // Another thread added a block first: use that one.
+        self.destroyBlock(block);
+    }
+}
+
+fn slotAllocation(class: *const Class, block: *Block, id: u32) Allocation {
+    return .{ .block = block, .offset = (id & slot_mask) * class.slot_size, .size = class.slot_size, .slot = id };
+}
+
+/// `image` is the image the block is for, or `.null`.
 fn createBlock(
     self: *Heap,
-    class: Class,
+    memory_type: u32,
+    contents: Contents,
     size: vk.DeviceSize,
-    sole_owner: ?vk.Image,
+    image: vk.Image,
     respect_budget: bool,
 ) Error!*Block {
     const vkd = self.device.proxy();
-    const memory_type = self.device.memory.memory_types[class.memory_type];
+    const properties = self.device.memory.memory_types[memory_type];
 
     if (size > self.device.properties.v11.max_memory_allocation_size) return error.OutOfDeviceMemory;
-    if (class.contents == .buffer and size > self.device.properties.v13.max_buffer_size) return error.OutOfDeviceMemory;
-    if (respect_budget) if (self.budget(memory_type.heap_index)) |current| {
+    if (contents == .buffer and size > self.device.properties.v13.max_buffer_size) return error.OutOfDeviceMemory;
+    if (respect_budget) if (self.budget(properties.heap_index)) |current| {
         if (current.used + size > current.available) return error.OutOfDeviceMemory;
     };
 
-    try self.blocks.ensureUnusedCapacity(self.allocator, 1);
     const block = try self.allocator.create(Block);
     errdefer self.allocator.destroy(block);
     block.* = .{
         .memory = .null,
         .size = size,
-        .class = class,
         .buffer = .null,
         .address = 0,
         .mapped = null,
-        .ranges = if (sole_owner == null) try .init(self.allocator, @intCast(size / class.unit)) else null,
-        .live = 0,
+        .class = null,
+        .bump = .init(0),
+        .next_free = &.{},
     };
-    errdefer if (block.ranges) |*ranges| ranges.deinit(self.allocator);
 
     var memory_size = size;
-    if (class.contents == .buffer) {
-        block.buffer = try vkd.createBuffer(&self.bufferInfo(size, class.contents.buffer), null);
+    if (contents == .buffer) {
+        block.buffer = try vkd.createBuffer(&self.bufferInfo(size, contents.buffer), null);
         // Vulkan may want a few more bytes than the buffer has.
         memory_size = vkd.getBufferMemoryRequirements(block.buffer).size;
     }
     errdefer vkd.destroyBuffer(block.buffer, null);
 
     const flags: vk.MemoryAllocateFlagsInfo = .{ .flags = .{ .device_address = true }, .device_mask = 0 };
-    const dedicated: vk.MemoryDedicatedAllocateInfo = .{ .image = sole_owner orelse .null };
+    const dedicated: vk.MemoryDedicatedAllocateInfo = .{ .image = image };
     block.memory = try vkd.allocateMemory(&.{
-        .p_next = if (class.contents == .buffer) &flags else if (sole_owner != null) &dedicated else null,
+        .p_next = if (contents == .buffer) &flags else if (image != .null) &dedicated else null,
         .allocation_size = memory_size,
-        .memory_type_index = class.memory_type,
+        .memory_type_index = memory_type,
     }, null);
     errdefer vkd.freeMemory(block.memory, null);
 
-    if (class.contents == .buffer) {
+    if (contents == .buffer) {
         try vkd.bindBufferMemory(block.buffer, block.memory, 0);
         block.address = vkd.getBufferDeviceAddress(&.{ .buffer = block.buffer });
         // On integrated GPUs this is also true for the `gpu` kind.
-        if (memory_type.property_flags.host_visible and memory_type.property_flags.host_coherent)
+        if (properties.property_flags.host_visible and properties.property_flags.host_coherent)
             block.mapped = @ptrCast(@alignCast((try vkd.mapMemory(block.memory, 0, vk.WHOLE_SIZE, .{})).?));
     }
 
-    self.blocks.appendAssumeCapacity(block);
-    log.debug("new {d} KiB block of memory type {d} for {t}", .{ size / 1024, class.memory_type, class.contents });
+    _ = self.block_count.fetchAdd(1, .monotonic);
+    _ = self.reserved.fetchAdd(size, .monotonic);
+    log.debug("new {d} KiB block of memory type {d} for {t}", .{ size / 1024, memory_type, contents });
     return block;
 }
 
@@ -374,7 +479,9 @@ fn destroyBlock(self: *Heap, block: *Block) void {
     const vkd = self.device.proxy();
     vkd.destroyBuffer(block.buffer, null);
     vkd.freeMemory(block.memory, null);
-    if (block.ranges) |*ranges| ranges.deinit(self.allocator);
+    _ = self.block_count.fetchSub(1, .monotonic);
+    _ = self.reserved.fetchSub(block.size, .monotonic);
+    self.allocator.free(block.next_free);
     self.allocator.destroy(block);
 }
 
@@ -382,6 +489,25 @@ fn destroyBlock(self: *Heap, block: *Block) void {
 fn blockLimit(self: *const Heap, memory_type: u32) vk.DeviceSize {
     const memory = &self.device.memory;
     return @min(self.options.block_size, memory.memory_heaps[memory.memory_types[memory_type].heap_index].size / 8);
+}
+
+/// The class whose slots hold `units`: sizes grow like a small float, 3 mantissa bits.
+fn binRoundUp(units: u32) u32 {
+    const leaves = 1 << mantissa_bits;
+    if (units < leaves) return units;
+    const highest_bit: u32 = 31 - @clz(units);
+    const shift: u5 = @intCast(highest_bit - mantissa_bits);
+    const bin = (@as(u32, shift) + 1) * leaves + ((units >> shift) & (leaves - 1));
+    return if (binSize(bin) < units) bin + 1 else bin;
+}
+
+/// The units in a slot of class `bin`.
+fn binSize(bin: u32) u32 {
+    const leaves = 1 << mantissa_bits;
+    const exponent = bin / leaves;
+    const mantissa = bin % leaves;
+    if (exponent == 0) return mantissa;
+    return (mantissa | leaves) << @intCast(exponent - 1);
 }
 
 /// Writes the memory types that can hold `kind` to `out`, best first.

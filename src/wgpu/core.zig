@@ -17,12 +17,7 @@ pub const whole_size = std.math.maxInt(u64);
 /// Gives back one reference to any WebGPU object, or does nothing for null. The GPU's own use of it counts too, so what
 /// submitted work still needs lives on.
 pub fn release(object: anytype) void {
-    inline for (.{
-        "Adapter",        "BindGroup",          "BindGroupLayout", "Buffer",            "CommandBuffer",
-        "CommandEncoder", "ComputePassEncoder", "ComputePipeline", "Device",            "Instance",
-        "PipelineLayout", "QuerySet",           "Queue",           "RenderPassEncoder", "RenderPipeline",
-        "Sampler",        "ShaderModule",       "Surface",         "Texture",           "TextureView",
-    }) |name| {
+    inline for (objects) |name| {
         if (@TypeOf(object) == @field(c, "WGPU" ++ name)) {
             if (object != null) @field(c, "wgpu" ++ name ++ "Release")(object);
             return;
@@ -30,6 +25,19 @@ pub fn release(object: anytype) void {
     }
     @compileError("not a WebGPU object: " ++ @typeName(@TypeOf(object)));
 }
+
+/// Whether `release` takes a `T`.
+pub fn isObject(comptime T: type) bool {
+    inline for (objects) |name| if (T == @field(c, "WGPU" ++ name)) return true;
+    return false;
+}
+
+const objects = .{
+    "Adapter",        "BindGroup",          "BindGroupLayout", "Buffer",            "CommandBuffer",
+    "CommandEncoder", "ComputePassEncoder", "ComputePipeline", "Device",            "Instance",
+    "PipelineLayout", "QuerySet",           "Queue",           "RenderPassEncoder", "RenderPipeline",
+    "Sampler",        "ShaderModule",       "Surface",         "Texture",           "TextureView",
+};
 
 pub fn text(from: []const u8) c.WGPUStringView {
     return .{ .data = from.ptr, .length = from.len };

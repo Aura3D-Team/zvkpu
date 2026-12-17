@@ -7,17 +7,23 @@ const core = @import("core.zig");
 const c = core.c;
 const Device = @import("Device.zig");
 
-device: *const Device,
-/// One per format that needed it, made on any thread.
-pipelines: std.AutoHashMapUnmanaged(c.WGPUTextureFormat, c.WGPURenderPipeline),
+/// More than WebGPU has formats.
+const max_formats = 128;
+
+device: *Device,
+/// One per format that needed it, found by format. Any thread may add one: see `pipelineFor`.
+pipelines: [max_formats]Slot,
 sampler: c.WGPUSampler,
 module: c.WGPUShaderModule,
-mutex: std.Io.Mutex,
-allocator: std.mem.Allocator,
-io: std.Io,
+
+/// Each field only goes from empty to set.
+const Slot = struct {
+    format: std.atomic.Value(c.WGPUTextureFormat) = .init(c.WGPUTextureFormat_Undefined),
+    pipeline: std.atomic.Value(c.WGPURenderPipeline) = .init(null),
+};
 
 /// `device` must be open and outlive this. The caller calls `deinit`.
-pub fn init(allocator: std.mem.Allocator, io: std.Io, device: *const Device) core.Error!Mipmaps {
+pub fn init(device: *Device) core.Error!Mipmaps {
     const sampler = try device.create("Sampler", &.{
         .addressModeU = c.WGPUAddressMode_ClampToEdge,
         .addressModeV = c.WGPUAddressMode_ClampToEdge,
@@ -29,19 +35,14 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, device: *const Device) cor
     errdefer core.release(sampler);
     return .{
         .device = device,
-        .pipelines = .empty,
+        .pipelines = @splat(.{}),
         .sampler = sampler,
         .module = try device.createShader(@embedFile("../shaders/mips.wgsl")),
-        .mutex = .init,
-        .allocator = allocator,
-        .io = io,
     };
 }
 
 pub fn deinit(self: *Mipmaps) void {
-    var pipelines = self.pipelines.valueIterator();
-    while (pipelines.next()) |pipeline| core.release(pipeline.*);
-    self.pipelines.deinit(self.allocator);
+    for (&self.pipelines) |*slot| core.release(slot.pipeline.load(.acquire));
     core.release(self.module);
     core.release(self.sampler);
     self.* = undefined;
@@ -56,6 +57,15 @@ pub fn generate(
 ) (core.Error || error{Unsupported})!void {
     if (c.wgpuTextureGetDimension(texture) != c.WGPUTextureDimension_2D) return error.Unsupported;
     const pipeline = try self.pipelineFor(c.wgpuTextureGetFormat(texture));
+    try self.device.scoped(record, .{ self, encoder, texture, pipeline });
+}
+
+fn record(
+    self: *const Mipmaps,
+    encoder: c.WGPUCommandEncoder,
+    texture: c.WGPUTexture,
+    pipeline: c.WGPURenderPipeline,
+) void {
     const layout = c.wgpuRenderPipelineGetBindGroupLayout(pipeline, 0);
     defer core.release(layout);
     for (0..c.wgpuTextureGetDepthOrArrayLayers(texture)) |layer| {
@@ -113,10 +123,16 @@ fn pipelineFor(self: *Mipmaps, format: c.WGPUTextureFormat) (core.Error || error
     };
     if (!is_filterable) return error.Unsupported;
 
-    self.mutex.lockUncancelable(self.io);
-    defer self.mutex.unlock(self.io);
-    if (self.pipelines.get(format)) |pipeline| return pipeline;
-    try self.pipelines.ensureUnusedCapacity(self.allocator, 1);
+    var index = format % max_formats;
+    const slot = while (true) : (index = (index + 1) % max_formats) {
+        const slot = &self.pipelines[index];
+        var owner = slot.format.load(.acquire);
+        if (owner == c.WGPUTextureFormat_Undefined)
+            owner = slot.format.cmpxchgStrong(owner, format, .acq_rel, .acquire) orelse break slot;
+        if (owner == format) break slot;
+    };
+    if (slot.pipeline.load(.acquire)) |pipeline| return pipeline;
+
     const pipeline = try self.device.create("RenderPipeline", &.{
         .label = core.text("mips"),
         .vertex = .{ .module = self.module, .entryPoint = core.text("vs_main") },
@@ -129,6 +145,8 @@ fn pipelineFor(self: *Mipmaps, format: c.WGPUTextureFormat) (core.Error || error
             .targets = &.{ .format = format, .writeMask = c.WGPUColorWriteMask_All },
         },
     });
-    self.pipelines.putAssumeCapacity(format, pipeline);
-    return pipeline;
+    // Threads that asked at once each made one: the first stays.
+    const first = slot.pipeline.cmpxchgStrong(null, pipeline, .acq_rel, .acquire) orelse return pipeline;
+    core.release(pipeline);
+    return first.?;
 }

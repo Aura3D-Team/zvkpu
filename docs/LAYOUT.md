@@ -68,11 +68,11 @@ src/
   Capabilities.zig      # what the adapter supports: tier check, optional features as bools
   Device.zig            # VkDevice, DeviceWrapper, queue families, enabled features
   Queue.zig             # submit, present, timeline-semaphore waits
+  Serial.zig            # calls that need one thread at a time, without a lock (flat combining)
 
   memory.zig            # re-exports memory/
   memory/
-    Heap.zig            # sub-allocator over vkAllocateMemory (BDA-capable blocks)
-    RangeAllocator.zig  # internal: finds free ranges inside a block
+    Heap.zig            # lock-free sub-allocator over vkAllocateMemory: size classes of equal slots
     Buffer.zig          # buffer + device address
     Image.zig           # image, views; transitions through sync.ImageUse
 
@@ -187,12 +187,11 @@ Checked in December 2026. "Zig" is the version the package itself declares. Only
 |---|---|---|---|
 | [vulkan-zig](https://github.com/Snektron/vulkan-zig) | MIT | 0.17 branch | the bindings, already set up |
 | [zslang](https://github.com/zig-gamedev/zslang) | see repository | 0.17.0 | Slang compiler with bindings; work in progress. `slangc` as a build step also works |
-| [zig-offset-allocator](https://github.com/FarhollowGames/zig-offset-allocator) | MIT | 0.17.1 | compare with your own `memory/Heap.zig`; very new |
 | [RenderDoc](https://renderdoc.org) | MIT | | capture and inspect a frame |
 
 To read, not to depend on:
 
-- [OffsetAllocator](https://github.com/sebbbi/OffsetAllocator): the model for `memory/Heap.zig`. It replaces Vulkan Memory Allocator from the C++ version.
+- [OffsetAllocator](https://github.com/sebbbi/OffsetAllocator): the source of the size classes in `memory/Heap.zig`. The heap itself trades its packing for lock-free slots, and replaces Vulkan Memory Allocator from the C++ version.
 - [NoGraphicsAPI](https://github.com/sebbbi/NoGraphicsAPI) and its [Zig 0.17 port](https://github.com/traeak/zig-nographicsapi): the same design as the modern tier, on descriptor heaps and address commands.
 - [Vulkan Samples](https://github.com/KhronosGroup/Vulkan-Samples): one example per feature, from Khronos.
 

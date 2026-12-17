@@ -156,8 +156,7 @@ fn apply(self: *Surface) core.Error!void {
     const mode = self.options.present_mode;
     const premultiplied = c.WGPUCompositeAlphaMode_Premultiplied;
     const blends = self.options.transparent and contains(offered.alphaModes, offered.alphaModeCount, premultiplied);
-    self.device.pushErrors();
-    c.wgpuSurfaceConfigure(self.handle, &.{
+    try self.device.scoped(c.wgpuSurfaceConfigure, .{ self.handle, &.{
         .device = self.device.handle,
         .format = self.format,
         .usage = c.WGPUTextureUsage_RenderAttachment |
@@ -169,8 +168,7 @@ fn apply(self: *Surface) core.Error!void {
         else
             c.WGPUPresentMode_Fifo,
         .alphaMode = if (blends) premultiplied else c.WGPUCompositeAlphaMode_Auto,
-    });
-    try self.device.popErrors();
+    } });
     self.is_stale = false;
 }
 

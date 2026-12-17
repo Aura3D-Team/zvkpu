@@ -145,6 +145,7 @@ tests/                # integration tests (when added)
 - Use `errdefer` right after each acquisition so a failed `init` cleans up what it already created.
 - Use an arena allocator for data that shares a single lifetime (per-frame or per-load).
 - `deinit` releases resources in the reverse order of acquisition.
+- Never use a mutex. Share state through atomics and lock-free structures. What must run one call at a time takes turns through zvkpu's `Serial`.
 
 ## 6. Errors
 

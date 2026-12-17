@@ -14,6 +14,7 @@ pub const Adapter = @import("Adapter.zig");
 pub const Capabilities = @import("Capabilities.zig");
 pub const Device = @import("Device.zig");
 pub const Queue = @import("Queue.zig");
+pub const Serial = @import("Serial.zig");
 pub const sync = @import("sync.zig");
 pub const CommandPool = @import("CommandPool.zig");
 pub const CommandBuffer = @import("CommandBuffer.zig");

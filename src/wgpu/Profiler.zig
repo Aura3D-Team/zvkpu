@@ -12,7 +12,7 @@ const vulkan = @import("../Profiler.zig");
 pub const Options = vulkan.Options;
 pub const Result = vulkan.Result;
 
-device: *const Device,
+device: *Device,
 queries: c.WGPUQuerySet,
 /// On the GPU. Copied to the slot's `readbacks`.
 resolved: c.WGPUBuffer,
@@ -25,10 +25,10 @@ names: [][]const u8,
 results: []Result,
 allocator: std.mem.Allocator,
 
-const Slot = struct { readback: c.WGPUBuffer, used: u32 };
+const Slot = struct { readback: c.WGPUBuffer, mapping: Device.Mapping, used: u32 };
 
 /// Needs `WGPUFeatureName_TimestampQuery`. `device` must outlive the profiler. The caller calls `deinit`.
-pub fn init(allocator: std.mem.Allocator, device: *const Device, options: Options) core.Error!Profiler {
+pub fn init(allocator: std.mem.Allocator, device: *Device, options: Options) core.Error!Profiler {
     const size = options.max_scopes * @sizeOf([2]u64);
     var self: Profiler = .{
         .device = device,
@@ -45,7 +45,7 @@ pub fn init(allocator: std.mem.Allocator, device: *const Device, options: Option
     self.names = try allocator.alloc([]const u8, options.frames * options.max_scopes);
     self.results = try allocator.alloc(Result, options.max_scopes);
     self.slots = try allocator.alloc(Slot, options.frames);
-    @memset(self.slots, .{ .readback = null, .used = 0 });
+    @memset(self.slots, .{ .readback = null, .mapping = .{}, .used = 0 });
     self.queries = try device.create("QuerySet", &.{
         .type = c.WGPUQueryType_Timestamp,
         .count = 2 * options.max_scopes,
@@ -73,15 +73,15 @@ pub fn deinit(self: *Profiler) void {
 
 /// Starts frame slot `slot`, and returns what it measured the last time. The GPU must be done with that frame. The
 /// result is valid until the next call.
-pub fn beginFrame(self: *Profiler, slot: u32) error{DeviceLost}![]const Result {
+pub fn beginFrame(self: *Profiler, slot: u32) error{ DeviceLost, Rejected }![]const Result {
     self.slot = slot;
     const count = self.slots[slot].used;
     if (count == 0) return &.{};
     self.slots[slot].used = 0;
 
-    const readback = self.slots[slot].readback;
-    const bytes = try self.device.map(readback, count * @sizeOf([2]u64));
-    defer c.wgpuBufferUnmap(readback);
+    const readback = &self.slots[slot];
+    const bytes = try self.device.map(readback.readback, count * @sizeOf([2]u64), &readback.mapping);
+    defer Device.unmap(readback.readback, &readback.mapping);
     const ticks: []const [2]u64 = @alignCast(std.mem.bytesAsSlice([2]u64, bytes));
     var first = ticks[0][0];
     for (ticks) |pair| first = @min(first, pair[0]);

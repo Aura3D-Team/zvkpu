@@ -7,7 +7,7 @@
 //! - Submission uses `vkQueueSubmit2`. Binary semaphores exist only for the swapchain.
 //!
 //! Watch out
-//! - A `VkQueue` is externally synchronized, so submits take a mutex.
+//! - A `VkQueue` takes one thread at a time, so `submit`, `present` and `drain` take turns through `Serial`.
 //! - Batch: one submit with several command buffers costs much less than several submits.
 //! - Wait with a timeout and log when it expires. An infinite wait hides a GPU hang.
 
@@ -17,6 +17,7 @@ const std = @import("std");
 const vk = @import("vulkan");
 const Device = @import("Device.zig");
 const sync = @import("sync.zig");
+const Serial = @import("Serial.zig");
 
 const log = std.log.scoped(.zvkpu_queue);
 
@@ -34,8 +35,8 @@ family: u32,
 timeline: vk.Semaphore,
 io: std.Io,
 /// Vulkan allows one thread at a time in a `VkQueue`.
-mutex: std.Io.Mutex,
-/// The value the latest submission signals. Written under the mutex, read from anywhere.
+serial: Serial,
+/// The value the latest submission signals. Written in a turn of `serial`, read from anywhere.
 submitted: std.atomic.Value(u64),
 /// The highest value known to be reached. Saves a driver call when the answer is already known.
 completed: std.atomic.Value(u64),
@@ -63,8 +64,8 @@ pub const SubmitError = error{
 
 pub const WaitError = vk.DeviceWrapper.WaitSemaphoresError;
 
-/// Wraps one of `device.queues`. Create one `Queue` per Vulkan queue and do not copy it: it holds the lock. The device
-/// must outlive it. The caller calls `deinit`.
+/// Wraps one of `device.queues`. Create one `Queue` per Vulkan queue and do not copy it: copies would not take turns.
+/// The device must outlive it. The caller calls `deinit`.
 pub fn init(io: std.Io, device: *const Device, source: Device.FamilyQueue) vk.DeviceWrapper.CreateSemaphoreError!Queue {
     const vkd = device.proxy();
     return .{
@@ -73,7 +74,7 @@ pub fn init(io: std.Io, device: *const Device, source: Device.FamilyQueue) vk.De
         .family = source.family,
         .timeline = try sync.createTimeline(vkd, 0),
         .io = io,
-        .mutex = .init,
+        .serial = .{},
         .submitted = .init(0),
         .completed = .init(0),
     };
@@ -92,7 +93,11 @@ pub fn submit(self: *Queue, submission: Submission) SubmitError!u64 {
     if (submission.commands.len > max_commands or
         submission.wait_for.len > max_semaphores or
         submission.signal.len >= max_semaphores) return error.SubmissionTooLarge;
+    return self.serial.call(self.io, submitInTurn, .{ self, submission });
+}
 
+/// Timeline values must grow in submission order, so the value is chosen in the turn.
+fn submitInTurn(self: *Queue, submission: Submission) SubmitError!u64 {
     var commands: [max_commands]vk.CommandBufferSubmitInfo = undefined;
     for (submission.commands, commands[0..submission.commands.len]) |command, *info|
         info.* = .{ .command_buffer = command, .device_mask = 0 };
@@ -102,10 +107,6 @@ pub fn submit(self: *Queue, submission: Submission) SubmitError!u64 {
 
     var signals: [max_semaphores]vk.SemaphoreSubmitInfo = undefined;
     for (submission.signal, signals[1..][0..submission.signal.len]) |use, *info| info.* = semaphoreInfo(use);
-
-    // The value is chosen under the lock, because timeline values must grow in submission order.
-    self.mutex.lockUncancelable(self.io);
-    defer self.mutex.unlock(self.io);
 
     const value = self.submitted.load(.monotonic) + 1;
     signals[0] = semaphoreInfo(.{ .semaphore = self.timeline, .value = value });
@@ -123,19 +124,15 @@ pub fn submit(self: *Queue, submission: Submission) SubmitError!u64 {
     return value;
 }
 
-/// Presents, under the same lock as `submit`. Returns `.success` or `.suboptimal_khr`.
+/// Presents, taking turns with `submit`. Returns `.success` or `.suboptimal_khr`.
 pub fn present(self: *Queue, info: *const vk.PresentInfoKHR) vk.DeviceWrapper.QueuePresentKHRError!vk.Result {
-    self.mutex.lockUncancelable(self.io);
-    defer self.mutex.unlock(self.io);
-    return self.queue.presentKHR(info);
+    return self.serial.call(self.io, vk.QueueProxy.presentKHR, .{ self.queue, info });
 }
 
 /// Waits until the queue has nothing left to do, presents included, which the timeline does not count. Other threads
 /// cannot submit meanwhile.
 pub fn drain(self: *Queue) vk.DeviceWrapper.QueueWaitIdleError!void {
-    self.mutex.lockUncancelable(self.io);
-    defer self.mutex.unlock(self.io);
-    return self.queue.waitIdle();
+    return self.serial.call(self.io, vk.QueueProxy.waitIdle, .{self.queue});
 }
 
 /// Makes a submission on another queue wait until this one reaches `value`:
