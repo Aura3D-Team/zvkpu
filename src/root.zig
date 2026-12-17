@@ -27,8 +27,8 @@ pub const Profiler = @import("Profiler.zig");
 pub const debug = @import("debug.zig");
 pub const surface = @import("surface.zig");
 
-/// WebGPU, with the build option `wgpu`.
-pub const wgpu = if (@import("build_options").wgpu) @import("wgpu.zig") else struct {};
+/// WebGPU, through wgpu-native.
+pub const wgpu = @import("wgpu.zig");
 
 test {
     // Zig compiles only what is used. This makes every declaration count as used, so the tests check them all.

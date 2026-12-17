@@ -104,7 +104,7 @@ src/
   debug.zig             # namespace: object names, labels, messenger callback → std.log
   surface.zig           # native window handles, for Vulkan and WebGPU; the Vulkan surface
 
-  wgpu.zig              # re-exports wgpu/, and the C API as `c`. Only with -Dwgpu=true
+  wgpu.zig              # re-exports wgpu/, and the C API as `c`
   wgpu/
     core.zig            # internal: what the others share
     Device.zig          # instance, adapter, device, queue; callbacks become errors

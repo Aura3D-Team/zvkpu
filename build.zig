@@ -3,11 +3,6 @@ const std = @import("std");
 pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const with_wgpu = b.option(bool, "wgpu", "Add WebGPU through wgpu-native (default: false)") orelse false;
-
-    const options = b.addOptions();
-    options.addOption(bool, "wgpu", with_wgpu);
-
     // Vulkan bindings: vulkan-zig generates `vk.zig` from the official registry (vk.xml)
     // shipped in Vulkan-Headers. No Vulkan SDK or C headers needed; libvulkan is loaded
     // at runtime (dlopen / LoadLibrary), so nothing links against the loader here.
@@ -26,8 +21,7 @@ pub fn build(b: *std.Build) !void {
             .{ .name = "vulkan", .module = vulkan },
         },
     });
-    mod.addOptions("build_options", options);
-    if (with_wgpu) try addWgpu(b, mod, target, optimize);
+    try addWgpu(b, mod, target, optimize);
 
     // Scratch executable for trying the library while it grows.
     const exe = b.addExecutable(.{

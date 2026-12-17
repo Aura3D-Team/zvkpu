@@ -1,5 +1,5 @@
 //! WebGPU through wgpu-native, on Metal, D3D12 or Vulkan: for the machines the Vulkan side of zvkpu cannot run on.
-//! Needs the build option `wgpu`. Re-exports `wgpu/`, so callers write `zvkpu.wgpu.Device`.
+//! Re-exports `wgpu/`, so callers write `zvkpu.wgpu.Device`.
 
 const core = @import("wgpu/core.zig");
 
