@@ -123,6 +123,7 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, device: *const Device, opt
         .buffer_usage = .{
             .shader_device_address = true,
             .storage_buffer = true,
+            .uniform_buffer = true,
             .index_buffer = true,
             .indirect_buffer = true,
             .transfer_src = true,

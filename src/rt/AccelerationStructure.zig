@@ -12,8 +12,8 @@
 //! sync.barrier(cb.cmd, .acceleration_structure_build, .acceleration_structure_build); // before the top level reads it
 //! ```
 //!
-//! Free `scratch` once the queue passed this submission. A mesh that moves a little is cheaper to `refit`; one that never
-//! changes takes about half the memory after compaction (see `Compaction`).
+//! Free `scratch` once the queue passed this submission. A mesh that moves a little is cheaper to `refit`; one that
+//! never changes takes about half the memory after compaction (see `Compaction`).
 
 const AccelerationStructure = @This();
 
@@ -58,13 +58,13 @@ comptime {
 /// What one build reads.
 pub const Build = struct {
     kind: Kind,
-    /// From `triangles` or `boxes` for a bottom level, one `instances` for a top level. They and the memory they point to must
-    /// live until the GPU finished the build.
+    /// From `triangles` or `boxes` for a bottom level, one `instances` for a top level. They and the memory they point
+    /// to must live until the GPU finished the build.
     geometries: []const vk.AccelerationStructureGeometryKHR,
     /// The triangles, boxes or instances of each geometry.
     counts: []const u32,
-    /// Null: fast to trace for a bottom level, fast to build for a top level, which is rebuilt every frame. `refit` needs
-    /// `allow_update_khr`, and `Compaction` needs `allow_compaction_khr`.
+    /// Null: fast to trace for a bottom level, fast to build for a top level, which is rebuilt every frame. `refit`
+    /// needs `allow_update_khr`, and `Compaction` needs `allow_compaction_khr`.
     flags: ?vk.BuildAccelerationStructureFlagsKHR = null,
 
     fn geometryInfo(self: Build) vk.AccelerationStructureBuildGeometryInfoKHR {
@@ -185,25 +185,41 @@ pub fn sizes(device: *const Device, what: Build) vk.AccelerationStructureBuildSi
 /// Scratch memory of `size` bytes for a build, aligned as the device requires. Free it with `deinit` on the same
 /// heap once the GPU finished the build.
 pub fn scratch(heap: *Heap, size: vk.DeviceSize) Heap.Error!Buffer {
-    const alignment = heap.device.properties.acceleration_structure.?.min_acceleration_structure_scratch_offset_alignment;
+    const properties = &heap.device.properties.acceleration_structure.?;
+    const alignment = properties.min_acceleration_structure_scratch_offset_alignment;
     return .init(heap, .{ .size = size, .alignment = @max(256, alignment) });
 }
 
 /// Records the build. `build` must be what `sizes` was asked about, or smaller. Follow it with a barrier from
 /// `sync.Scope.acceleration_structure_build` to whatever reads the structure.
-pub fn build(self: *const AccelerationStructure, cmd: vk.CommandBufferProxy, what: Build, scratch_address: vk.DeviceAddress) void {
+pub fn build(
+    self: *const AccelerationStructure,
+    cmd: vk.CommandBufferProxy,
+    what: Build,
+    scratch_address: vk.DeviceAddress,
+) void {
     self.recordBuild(cmd, what, scratch_address, .build_khr);
 }
 
 /// Moves the existing tree to new vertices, boxes or instances, in place. Cheaper than `build`, but tracing slows down
-/// as things move away, so build again now and then. `what` is as in `build` with `allow_update_khr`; only data differs.
-pub fn refit(self: *const AccelerationStructure, cmd: vk.CommandBufferProxy, what: Build, scratch_address: vk.DeviceAddress) void {
+/// as things move away, so build again now and then. `what` is as in `build` with `allow_update_khr`; only data
+/// differs.
+pub fn refit(
+    self: *const AccelerationStructure,
+    cmd: vk.CommandBufferProxy,
+    what: Build,
+    scratch_address: vk.DeviceAddress,
+) void {
     std.debug.assert(what.flags != null and what.flags.?.allow_update_khr);
     self.recordBuild(cmd, what, scratch_address, .update_khr);
 }
 
 /// Copies into `target`, made with the size from `Compaction.read`. Follow it with the same barrier as a build.
-pub fn compactInto(self: *const AccelerationStructure, cmd: vk.CommandBufferProxy, target: *const AccelerationStructure) void {
+pub fn compactInto(
+    self: *const AccelerationStructure,
+    cmd: vk.CommandBufferProxy,
+    target: *const AccelerationStructure,
+) void {
     std.debug.assert(self.kind == target.kind);
     cmd.copyAccelerationStructureKHR(&.{ .src = self.handle, .dst = target.handle, .mode = .compact_khr });
 }

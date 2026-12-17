@@ -1,7 +1,8 @@
 //! Vertex + fragment pipeline for dynamic rendering. No `VkRenderPass`, no `VkFramebuffer`.
 //!
 //! - `PipelineRenderingCreateInfo` carries the color, depth and stencil formats. They must match `vkCmdBeginRendering`.
-//! - The vertex input is empty: the vertex shader pulls vertices through the root pointer, so one pipeline fits any format.
+//! - The vertex input is empty: the vertex shader pulls vertices through the root pointer, so one pipeline fits any
+//!   format.
 //! - Viewport, scissor, cull mode, front face, topology and depth state are dynamic: fewer pipelines.
 //! - With the descriptor heap, `PipelineCreateFlags2CreateInfo` is chained. See `Layout.zig`.
 //!

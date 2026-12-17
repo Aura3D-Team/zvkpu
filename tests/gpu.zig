@@ -83,10 +83,14 @@ const Frames = struct {
 
         const frame = try swapchain.acquire() orelse return false;
         const cb = try pool.begin();
-        zvkpu.sync.transition(cb.cmd, &.{.{ .image = frame.image, .from = .present, .to = .color_attachment, .discard = true }});
+        zvkpu.sync.transition(cb.cmd, &.{
+            .{ .image = frame.image, .from = .present, .to = .color_attachment, .discard = true },
+        });
         cb.beginRendering(.{
             .extent = swapchain.extent,
-            .colors = &.{.{ .view = frame.view, .load = .{ .clear = .{ .color = .{ .float_32 = .{ 0.1, 0.2, 0.3, 1 } } } } }},
+            .colors = &.{.{ .view = frame.view, .load = .{ .clear = .{ .color = .{
+                .float_32 = .{ 0.1, 0.2, 0.3, 1 },
+            } } } }},
         });
         cb.endRendering();
         zvkpu.sync.transition(cb.cmd, &.{.{ .image = frame.image, .from = .color_attachment, .to = .present }});

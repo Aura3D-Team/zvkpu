@@ -1,7 +1,7 @@
 //! Optional: ray tracing pipeline and its shader binding table (VK_KHR_ray_tracing_pipeline).
 //!
-//! Do ray queries first: they work in any compute or fragment shader and need only `rt/AccelerationStructure.zig`. This file
-//! pays off when hits need many different materials, as in path tracing.
+//! Do ray queries first: they work in any compute or fragment shader and need only `rt/AccelerationStructure.zig`. This
+//! file pays off when hits need many different materials, as in path tracing.
 //!
 //! - Shader groups: ray generation, miss and hit. Keep the recursion depth at 1 and loop in the ray generation shader.
 //! - The shader binding table is a buffer of group handles. Its records can carry root pointers too.

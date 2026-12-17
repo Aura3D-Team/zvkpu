@@ -1,5 +1,5 @@
-//! Scratch executable (`zig build run`): lists the adapters, then runs one compute shader on the best of them. The shader
-//! writes through a GPU pointer and the CPU reads the result back. If this works, the whole headless path does.
+//! Scratch executable (`zig build run`): lists the adapters, then runs one compute shader on the best of them. The
+//! shader writes through a GPU pointer and the CPU reads the result back. If this works, the whole headless path does.
 //!
 //! Anything with a window belongs to the Aura3D examples, because zvkpu knows nothing about windows.
 
@@ -84,7 +84,10 @@ fn computeSquares(gpa: std.mem.Allocator, io: std.Io, device: *const zvkpu.Devic
         }
     }
     for (try profiler.beginFrame(0)) |result|
-        std.log.info("{d} {s}, all correct, {d} us on the GPU", .{ number_count, result.name, result.duration_ns / 1000 });
+        std.log.info(
+            "{d} {s}, all correct, {d} us on the GPU",
+            .{ number_count, result.name, result.duration_ns / 1000 },
+        );
 }
 
 fn printAdapter(adapter: *const zvkpu.Adapter) void {

@@ -27,8 +27,8 @@ pub fn messengerCreateInfo() vk.DebugUtilsMessengerCreateInfoEXT {
     };
 }
 
-/// Names a Vulkan object: `setName(vkd, image.handle, "texture {d}", .{index})`. Every `memory.Buffer` of a block shares
-/// one `VkBuffer`, so a name on `buffer.handle` names the whole block.
+/// Names a Vulkan object: `setName(vkd, image.handle, "texture {d}", .{index})`. Every `memory.Buffer` of a block
+/// shares one `VkBuffer`, so a name on `buffer.handle` names the whole block.
 pub fn setName(device: vk.DeviceProxy, handle: anytype, comptime fmt: []const u8, args: anytype) void {
     if (device.wrapper.dispatch.vkSetDebugUtilsObjectNameEXT == null) return;
     var buffer: [max_name:0]u8 = undefined;

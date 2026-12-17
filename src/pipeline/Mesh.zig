@@ -1,7 +1,7 @@
 //! Optional: task + mesh shaders (VK_EXT_mesh_shader). Replaces vertex input and index buffers.
 //!
-//! The mesh is cut into meshlets. A task shader discards whole clusters that are off screen, back-facing or hidden before
-//! any vertex work happens.
+//! The mesh is cut into meshlets. A task shader discards whole clusters that are off screen, back-facing or hidden
+//! before any vertex work happens.
 //!
 //! - No vertex input state and no input assembly state. The rest matches `Graphics.zig`.
 //! - Meshlet data lives in buffers behind the root pointer.

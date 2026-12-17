@@ -1,7 +1,8 @@
 //! Memory for command buffers: one pool per thread and per frame in flight, reset as a whole.
 //!
 //! A frame slot holds a pool and the timeline value of its latest submission. At the start of the frame, `reset(queue,
-//! value)` waits for that value and makes every buffer recordable again. Buffers are kept, so steady frames allocate nothing.
+//! value)` waits for that value and makes every buffer recordable again. Buffers are kept, so steady frames allocate
+//! nothing.
 //!
 //! A pool and its buffers belong to one thread at a time, and to one queue family.
 

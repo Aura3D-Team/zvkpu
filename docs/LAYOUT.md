@@ -102,6 +102,15 @@ src/
 
   Profiler.zig          # timestamp query pools, per-frame scopes, lined up with the CPU clock
   debug.zig             # namespace: object names, labels, messenger callback → std.log
+  surface.zig           # native window handles, for Vulkan and WebGPU; the Vulkan surface
+
+  wgpu.zig              # re-exports wgpu/, and the C API as `c`. Only with -Dwgpu=true
+  wgpu/
+    core.zig            # internal: what the others share
+    Device.zig          # instance, adapter, device, queue; callbacks become errors
+    Surface.zig         # the window's images, like Swapchain
+    Mipmaps.zig         # mip levels, which WebGPU cannot blit
+    Profiler.zig        # GPU time per pass, with the results of the Vulkan one
 ```
 
 This is a starting map. Add files when the code asks for them, and keep nesting at two levels.
@@ -122,16 +131,20 @@ Loader
                  ├─ rt.AccelerationStructure
                  ├─ Profiler
                  └─ Swapchain
+
+wgpu/core
+  └─ Device ── surface
+       └─ Surface, Mipmaps, Profiler
 ```
 
 ## Design rules specific to zvkpu
 
-1. **Window-agnostic.** `Instance.init` accepts extra instance extensions from the caller, such as the ones GLFW or SDL say are needed. `Swapchain.init` takes a `vk.SurfaceKHR` the app created. zvkpu has no windowing code and no windowing import.
+1. **Window-agnostic.** `Instance.init` accepts extra instance extensions from the caller, such as the ones GLFW or SDL say are needed. `Swapchain.init` takes a `vk.SurfaceKHR`, which the app creates itself or through `surface.create` from its native handles. zvkpu has no windowing code and no windowing import.
 2. **Knows nothing of ours.** No zender, no Aura3D types. zender adapts to zvkpu, never the other way.
 3. **Expose, don't hide.** Every wrapper type exposes its raw handle (`buffer.handle`) and the `vk.DeviceProxy`, so callers can always fall back to plain Vulkan.
 4. **Capabilities are data.** `Capabilities` is a plain struct of bools and limits filled from the adapter queries (mesh shaders, ray query, descriptor heap, unified image layouts). zender turns it into its comptime capability declaration. zvkpu itself stays runtime-honest.
 5. **Hard floor at init.** `Device.init` fails with a named error (`error.Vulkan13Unsupported`, `error.BufferDeviceAddressUnsupported`, `error.DescriptorIndexingUnsupported`) when the adapter is below the modern tier minimum.
-6. **Modern Vulkan only.** Dynamic rendering, synchronization2, timeline semaphores, buffer device address. No `VkRenderPass` and no framebuffers.
+6. **Modern Vulkan only.** Older machines get WebGPU. Dynamic rendering, synchronization2, timeline semaphores, buffer device address. No `VkRenderPass` and no framebuffers.
 7. **Explicit allocators and scoped logs.** Every `init` takes a `std.mem.Allocator`. Each file logs through its own scope: `const log = std.log.scoped(.zvkpu_device);`.
 8. **Validation in debug builds.** Debug builds enable `VK_LAYER_KHRONOS_validation` and the debug messenger when they are present, and route the messages to `std.log`. Release builds enable neither.
 
@@ -205,10 +218,17 @@ Paths are relative to `engine/include/aura/Renderer/Vulkan/` in the C++ Aura3D r
 | `VkAura/VkPassRecorder/` | `CommandBuffer.zig` |
 | `VkAura/VkBarrier/`, `VkAura/VkFrameSync/` | `sync.zig`, `Queue.zig` |
 | `VkAura/VkSwapChainManager/` | `Swapchain.zig` |
-| `VkAura/VkSurfaceManager/` | zender's `surface.zig` and `backend/Zvkpu.zig` |
-| `VkAura/VkUploadQueue/` | zender's `memory/upload.zig` |
+| `VkAura/VkSurfaceManager/` | `surface.zig` |
+| `VkAura/VkUploadQueue/` | zender's `upload.zig` |
 | `VkAura/VkTimestampQuery/` | `Profiler.zig` |
-| `VulkanBackend.cpp`, `VulkanDraw.cpp` | zender's `backend/Zvkpu.zig` |
+| `VulkanBackend.cpp`, `VulkanDraw.cpp` | zender's `backend/Vulkan.zig` |
+| `../WebGPU/WgpuAura/WgpuCore.h` | `wgpu/core.zig` |
+| `../WebGPU/WgpuAura/WgpuDevice/` | `wgpu/Device.zig` |
+| `../WebGPU/WgpuAura/WgpuSurface/` | `wgpu/Surface.zig` |
+| `../WebGPU/WgpuAura/WgpuNativeWindow/` | `surface.zig` |
+| `../WebGPU/WgpuAura/WgpuTimestamps/` | `wgpu/Profiler.zig` |
+| `../WebGPU/WgpuAura/WgpuTextureStore/` | `wgpu/Mipmaps.zig`; the rest is in zender's `backend/Wgpu.zig` |
+| `../WebGPU/WgpuAura/WgpuPipelines/`, `WgpuBindings/`, `WebGpuBackend.cpp` | zender's `backend/Wgpu.zig` |
 
 ## Lessons from Aura3D 0.13
 

@@ -1,5 +1,6 @@
 //! Recording helpers for what plain Vulkan makes long-winded: passes, and commands that take a `Buffer` or an `Image`.
-//! Everything else goes through the public `cmd`: `cb.cmd.draw(3, 1, 0, 0)`, `sync.barrier(cb.cmd, .compute, .indirect)`.
+//! Everything else goes through the public `cmd`: `cb.cmd.draw(3, 1, 0, 0)`,
+//! `sync.barrier(cb.cmd, .compute, .indirect)`.
 //!
 //! A large pass can be recorded by several threads, each into a secondary buffer from its own `CommandPool`:
 //! `beginSecondary` on each worker, then `beginRendering(.{ ..., .contents = .secondary })`, `execute(&parts)` and
@@ -102,6 +103,8 @@ pub const Region = struct {
     layers: u32 = 1,
     origin: vk.Offset3D = .{ .x = 0, .y = 0, .z = 0 },
     extent: vk.Extent3D,
+    /// Texels from one row to the next in the buffer. 0 when rows are tightly packed.
+    row_length: u32 = 0,
 
     /// All of one mip level, every layer.
     pub fn whole(image: *const Image, mip: u32) Region {
@@ -120,8 +123,14 @@ pub fn beginRendering(self: CommandBuffer, pass: Pass) void {
     var colors: [max_colors]vk.RenderingAttachmentInfo = undefined;
     for (pass.colors, colors[0..pass.colors.len]) |attachment, *info|
         info.* = attachmentInfo(attachment, .color_attachment, .{ .average = true });
-    const depth = if (pass.depth) |attachment| attachmentInfo(attachment, .depth_attachment, .{ .sample_zero = true }) else undefined;
-    const stencil = if (pass.stencil) |attachment| attachmentInfo(attachment, .depth_attachment, .{ .sample_zero = true }) else undefined;
+    const depth = if (pass.depth) |attachment|
+        attachmentInfo(attachment, .depth_attachment, .{ .sample_zero = true })
+    else
+        undefined;
+    const stencil = if (pass.stencil) |attachment|
+        attachmentInfo(attachment, .depth_attachment, .{ .sample_zero = true })
+    else
+        undefined;
 
     self.cmd.beginRendering(&.{
         .flags = pass.contents.flags(),
@@ -161,7 +170,11 @@ pub fn copyBuffer(
     size: vk.DeviceSize,
 ) void {
     std.debug.assert(src_offset + size <= src.size and dst_offset + size <= dst.size);
-    const region: vk.BufferCopy2 = .{ .src_offset = src.offset + src_offset, .dst_offset = dst.offset + dst_offset, .size = size };
+    const region: vk.BufferCopy2 = .{
+        .src_offset = src.offset + src_offset,
+        .dst_offset = dst.offset + dst_offset,
+        .size = size,
+    };
     self.cmd.copyBuffer2(&.{
         .src_buffer = src.handle,
         .dst_buffer = dst.handle,
@@ -170,9 +183,15 @@ pub fn copyBuffer(
     });
 }
 
-/// Fills one mip level, every layer, from tightly packed texels at `offset` in `src`. The image must be in the layout
+/// Fills one mip level, every layer, from the texels at `offset` in `src`. The image must be in the layout
 /// of `sync.ImageUse.transfer_dst`, and have one aspect: color, or depth alone.
-pub fn copyBufferToImage(self: CommandBuffer, src: *const Buffer, offset: vk.DeviceSize, image: *const Image, mip: u32) void {
+pub fn copyBufferToImage(
+    self: CommandBuffer,
+    src: *const Buffer,
+    offset: vk.DeviceSize,
+    image: *const Image,
+    mip: u32,
+) void {
     self.copyBufferToRegion(src, offset, image, .whole(image, mip));
 }
 
@@ -194,7 +213,7 @@ pub fn copyBufferToRegion(
     });
 }
 
-/// Writes the texels of `region`, tightly packed, to `offset` in `dst`. For screenshots and tests, with a `readback`
+/// Writes the texels of `region` to `offset` in `dst`. For screenshots and tests, with a `readback`
 /// buffer and `sync.barrier(cmd, .transfer, .host)` after it. The image must be in the layout of
 /// `sync.ImageUse.transfer_src`.
 pub fn copyRegionToBuffer(
@@ -227,9 +246,19 @@ pub fn generateMips(self: CommandBuffer, image: *const Image) void {
         sync.transition(self.cmd, &.{ready});
 
         const blit: vk.ImageBlit2 = .{
-            .src_subresource = .{ .aspect_mask = aspect, .mip_level = mip - 1, .base_array_layer = 0, .layer_count = image.layers },
+            .src_subresource = .{
+                .aspect_mask = aspect,
+                .mip_level = mip - 1,
+                .base_array_layer = 0,
+                .layer_count = image.layers,
+            },
             .src_offsets = corners(image.mipExtent(mip - 1)),
-            .dst_subresource = .{ .aspect_mask = aspect, .mip_level = mip, .base_array_layer = 0, .layer_count = image.layers },
+            .dst_subresource = .{
+                .aspect_mask = aspect,
+                .mip_level = mip,
+                .base_array_layer = 0,
+                .layer_count = image.layers,
+            },
             .dst_offsets = corners(image.mipExtent(mip)),
         };
         self.cmd.blitImage2(&.{
@@ -280,10 +309,15 @@ fn checkArgs(comptime Args: type, args: *const Buffer, max_draws: u32) u32 {
     return @sizeOf(Args);
 }
 
-fn bufferImageCopy(buffer: *const Buffer, offset: vk.DeviceSize, image: *const Image, region: Region) vk.BufferImageCopy2 {
+fn bufferImageCopy(
+    buffer: *const Buffer,
+    offset: vk.DeviceSize,
+    image: *const Image,
+    region: Region,
+) vk.BufferImageCopy2 {
     return .{
         .buffer_offset = buffer.offset + offset,
-        .buffer_row_length = 0,
+        .buffer_row_length = region.row_length,
         .buffer_image_height = 0,
         .image_subresource = .{
             .aspect_mask = image.range().aspect_mask,

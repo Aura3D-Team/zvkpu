@@ -12,7 +12,8 @@
 //! Every binary semaphore belongs to one image of one swapchain, so the app keeps none of its own.
 //!
 //! With VK_KHR_swapchain_maintenance1 present fences, resizing never waits for the GPU. Without them (many phones),
-//! replacing a swapchain waits for the queue once. `waitShown` blocks until an earlier frame is on screen, for low latency.
+//! replacing a swapchain waits for the queue once. `waitShown` blocks until an earlier frame is on screen, for low
+//! latency.
 
 const Swapchain = @This();
 
@@ -330,7 +331,12 @@ fn build(self: *Swapchain) Error!void {
 
     var modes: [16]vk.PresentModeKHR = undefined;
     var mode_count: u32 = modes.len;
-    _ = try self.instance.getPhysicalDeviceSurfacePresentModesKHR(self.physical_device, self.surface, &mode_count, &modes);
+    _ = try self.instance.getPhysicalDeviceSurfacePresentModesKHR(
+        self.physical_device,
+        self.surface,
+        &mode_count,
+        &modes,
+    );
     const mode = choosePresentMode(modes[0..mode_count], self.options.present_mode);
     if (mode != self.options.present_mode and self.refused_mode != self.options.present_mode) {
         log.warn("present mode {any} is not supported: using {any}", .{ self.options.present_mode, mode });
@@ -345,7 +351,12 @@ fn build(self: *Swapchain) Error!void {
 
     var formats: [64]vk.SurfaceFormatKHR = undefined;
     var format_count: u32 = formats.len;
-    _ = try self.instance.getPhysicalDeviceSurfaceFormatsKHR(self.physical_device, self.surface, &format_count, &formats);
+    _ = try self.instance.getPhysicalDeviceSurfaceFormatsKHR(
+        self.physical_device,
+        self.surface,
+        &format_count,
+        &formats,
+    );
     if (format_count == 0) return error.PresentUnsupported;
     const format = chooseFormat(formats[0..format_count], self.options.formats) orelse other: {
         if (formats[0].format != self.format.format)
@@ -374,7 +385,10 @@ fn build(self: *Swapchain) Error!void {
         .image_array_layers = 1,
         .image_usage = self.options.usage,
         .image_sharing_mode = .exclusive,
-        .pre_transform = if (capabilities.supported_transforms.identity_khr) .{ .identity_khr = true } else capabilities.current_transform,
+        .pre_transform = if (capabilities.supported_transforms.identity_khr)
+            .{ .identity_khr = true }
+        else
+            capabilities.current_transform,
         .composite_alpha = alpha,
         .present_mode = mode,
         .clipped = .true,
@@ -441,7 +455,11 @@ fn checkSurface(self: *Swapchain) Error!void {
 }
 
 fn checkSupport(self: *const Swapchain, surface: vk.SurfaceKHR) Error!void {
-    const supported = try self.instance.getPhysicalDeviceSurfaceSupportKHR(self.physical_device, self.queue.family, surface);
+    const supported = try self.instance.getPhysicalDeviceSurfaceSupportKHR(
+        self.physical_device,
+        self.queue.family,
+        surface,
+    );
     if (supported != .true) return error.PresentUnsupported;
 }
 
@@ -590,7 +608,11 @@ fn chooseExtent(capabilities: *const vk.SurfaceCapabilitiesKHR, window: vk.Exten
     // The surface leaves the size to the app.
     if (capabilities.current_extent.width == std.math.maxInt(u32)) return .{
         .width = std.math.clamp(window.width, capabilities.min_image_extent.width, capabilities.max_image_extent.width),
-        .height = std.math.clamp(window.height, capabilities.min_image_extent.height, capabilities.max_image_extent.height),
+        .height = std.math.clamp(
+            window.height,
+            capabilities.min_image_extent.height,
+            capabilities.max_image_extent.height,
+        ),
     };
 
     // A display turned a quarter from its panel (a phone in landscape) reports the panel's orientation, while the
@@ -613,8 +635,13 @@ fn chooseExtent(capabilities: *const vk.SurfaceCapabilitiesKHR, window: vk.Exten
 }
 
 test "extent: a minimized window has no size, even when the surface has one" {
-    const capabilities = std.mem.zeroInit(vk.SurfaceCapabilitiesKHR, .{ .current_extent = .{ .width = 800, .height = 600 } });
-    try std.testing.expectEqual(vk.Extent2D{ .width = 0, .height = 0 }, chooseExtent(&capabilities, .{ .width = 0, .height = 600 }));
+    const capabilities = std.mem.zeroInit(vk.SurfaceCapabilitiesKHR, .{
+        .current_extent = .{ .width = 800, .height = 600 },
+    });
+    try std.testing.expectEqual(
+        vk.Extent2D{ .width = 0, .height = 0 },
+        chooseExtent(&capabilities, .{ .width = 0, .height = 600 }),
+    );
 }
 
 test "extent: the window's size is clamped where the surface leaves it open" {
@@ -623,7 +650,10 @@ test "extent: the window's size is clamped where the surface leaves it open" {
         .min_image_extent = .{ .width = 1, .height = 1 },
         .max_image_extent = .{ .width = 4096, .height = 4096 },
     });
-    try std.testing.expectEqual(vk.Extent2D{ .width = 4096, .height = 300 }, chooseExtent(&capabilities, .{ .width = 5000, .height = 300 }));
+    try std.testing.expectEqual(
+        vk.Extent2D{ .width = 4096, .height = 300 },
+        chooseExtent(&capabilities, .{ .width = 5000, .height = 300 }),
+    );
 }
 
 test "extent: a quarter turn follows the window's orientation" {
@@ -632,10 +662,16 @@ test "extent: a quarter turn follows the window's orientation" {
         .current_transform = vk.SurfaceTransformFlagsKHR{ .rotate_90_khr = true },
         .supported_transforms = vk.SurfaceTransformFlagsKHR{ .identity_khr = true, .rotate_90_khr = true },
     });
-    try std.testing.expectEqual(vk.Extent2D{ .width = 2400, .height = 1080 }, chooseExtent(&capabilities, .{ .width = 2400, .height = 1080 }));
+    try std.testing.expectEqual(
+        vk.Extent2D{ .width = 2400, .height = 1080 },
+        chooseExtent(&capabilities, .{ .width = 2400, .height = 1080 }),
+    );
 }
 
 test "alpha: inherit when it is all the compositor offers" {
-    try std.testing.expectEqual(vk.CompositeAlphaFlagsKHR{ .inherit_khr = true }, try chooseAlpha(.{ .inherit_khr = true }, false));
+    try std.testing.expectEqual(
+        vk.CompositeAlphaFlagsKHR{ .inherit_khr = true },
+        try chooseAlpha(.{ .inherit_khr = true }, false),
+    );
     try std.testing.expectError(error.TransparencyUnsupported, chooseAlpha(.{ .opaque_khr = true }, true));
 }

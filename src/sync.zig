@@ -107,6 +107,8 @@ pub const ImageUse = enum {
     sampled,
     /// Read and written as a storage image by the compute or fragment shader.
     storage,
+    /// Both of the above without a transition in between: sampled and written by any shader of a draw or dispatch.
+    general,
     /// `sampled` and `storage` for the shaders of a ray tracing pipeline. Needs `Capabilities.ray_tracing_pipeline`.
     ray_sampled,
     ray_storage,
@@ -129,6 +131,10 @@ pub const ImageUse = enum {
                 .stages = .{ .fragment_shader = true, .compute_shader = true },
                 .access = .{ .shader_storage_read = true, .shader_storage_write = true },
             },
+            .general => .{
+                .stages = .{ .pre_rasterization_shaders = true, .fragment_shader = true, .compute_shader = true },
+                .access = .{ .shader_sampled_read = true, .shader_storage_read = true, .shader_storage_write = true },
+            },
             .ray_sampled => .{
                 .stages = .{ .ray_tracing_shader_khr = true },
                 .access = .{ .shader_sampled_read = true },
@@ -149,7 +155,7 @@ pub const ImageUse = enum {
             .transfer_src => .transfer_src_optimal,
             .transfer_dst => .transfer_dst_optimal,
             .sampled, .ray_sampled => .read_only_optimal,
-            .storage, .ray_storage => .general,
+            .storage, .ray_storage, .general => .general,
             .color_attachment, .depth_attachment => .attachment_optimal,
             .present => .present_src_khr,
         };

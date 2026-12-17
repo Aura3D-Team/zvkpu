@@ -25,6 +25,10 @@ pub const pipeline = @import("pipeline.zig");
 pub const rt = @import("rt.zig");
 pub const Profiler = @import("Profiler.zig");
 pub const debug = @import("debug.zig");
+pub const surface = @import("surface.zig");
+
+/// WebGPU, with the build option `wgpu`.
+pub const wgpu = if (@import("build_options").wgpu) @import("wgpu.zig") else struct {};
 
 test {
     // Zig compiles only what is used. This makes every declaration count as used, so the tests check them all.
@@ -35,8 +39,9 @@ fn refAll(comptime T: type) void {
     const std = @import("std");
     inline for (comptime std.meta.declarations(T)) |name| {
         // The bindings are generated and large. They are checked where zvkpu uses them.
-        if (comptime std.mem.eql(u8, name, "vk")) continue;
+        if (comptime (std.mem.eql(u8, name, "vk") or std.mem.eql(u8, name, "c"))) continue;
         const Decl = @TypeOf(@field(T, name));
-        if (Decl == type and @typeInfo(@field(T, name)) == .@"struct") refAll(@field(T, name)) else _ = &@field(T, name);
+        const is_namespace = Decl == type and @typeInfo(@field(T, name)) == .@"struct";
+        if (is_namespace) refAll(@field(T, name)) else _ = &@field(T, name);
     }
 }

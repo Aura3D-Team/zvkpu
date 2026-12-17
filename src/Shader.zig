@@ -2,8 +2,8 @@
 //!
 //! - The caller passes the bytes, usually from `@embedFile`. The length must be a multiple of 4 and the first word
 //!   `0x07230203`, or `init` returns an error.
-//! - `VkShaderModule` is optional: with Vulkan 1.4 or maintenance5 the bytes are chained into the pipeline stage instead.
-//!   A module is created only as the 1.3 fallback.
+//! - `VkShaderModule` is optional: with Vulkan 1.4 or maintenance5 the bytes are chained into the pipeline stage
+//!   instead. A module is created only as the 1.3 fallback.
 //!
 //! Watch out
 //! - `@embedFile` has alignment 1 but Vulkan reads `u32` words: `const spv align(4) = @embedFile("a.spv").*;`.

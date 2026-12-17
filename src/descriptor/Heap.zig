@@ -109,7 +109,12 @@ pub fn init(allocator: std.mem.Allocator, device: *const Device, options: Option
     var pool_sizes: [table_count]vk.DescriptorPoolSize = undefined;
     for (&bindings, &pool_sizes, sizes, 0..) |*binding, *pool_size, size, i| {
         const kind = @as(Table, @fromBackingInt(@intCast(i))).descriptorType();
-        binding.* = .{ .binding = @intCast(i), .descriptor_type = kind, .descriptor_count = size, .stage_flags = stages };
+        binding.* = .{
+            .binding = @intCast(i),
+            .descriptor_type = kind,
+            .descriptor_count = size,
+            .stage_flags = stages,
+        };
         pool_size.* = .{ .type = kind, .descriptor_count = size };
     }
     const flags: vk.DescriptorBindingFlags = .{
@@ -194,11 +199,19 @@ pub fn bind(self: *const Heap, cmd: vk.CommandBufferProxy, layout: *const Layout
 /// Puts a sampled image view in the next free entry and returns its index. Tip: add a magenta texture first, so a
 /// bad index shows on screen instead of losing the device.
 pub fn addTexture(self: *Heap, view: vk.ImageView) AddError!u32 {
-    return self.add(.textures, .{ .sampler = .null, .image_view = view, .image_layout = sync.ImageUse.sampled.layout() });
+    return self.addTextureAs(view, .sampled);
+}
+
+/// Like `addTexture`, for an image that stays in the layout of `use`: `.general` when shaders also write it.
+pub fn addTextureAs(self: *Heap, view: vk.ImageView, use: sync.ImageUse) AddError!u32 {
+    return self.add(.textures, .{ .sampler = .null, .image_view = view, .image_layout = use.layout() });
 }
 
 pub fn addStorageImage(self: *Heap, view: vk.ImageView) AddError!u32 {
-    return self.add(.storage_images, .{ .sampler = .null, .image_view = view, .image_layout = sync.ImageUse.storage.layout() });
+    return self.add(
+        .storage_images,
+        .{ .sampler = .null, .image_view = view, .image_layout = sync.ImageUse.storage.layout() },
+    );
 }
 
 /// The index of a sampler with these options. Made the first time and shared from then on, so ask freely: one per
@@ -266,9 +279,18 @@ fn add(self: *Heap, table: Table, info: vk.DescriptorImageInfo) AddError!u32 {
 
 fn checkLimits(limits: *const vk.PhysicalDeviceVulkan12Properties, sizes: [table_count]u32) Error!void {
     const maxima = [table_count]u32{
-        @min(limits.max_per_stage_descriptor_update_after_bind_sampled_images, limits.max_descriptor_set_update_after_bind_sampled_images),
-        @min(limits.max_per_stage_descriptor_update_after_bind_storage_images, limits.max_descriptor_set_update_after_bind_storage_images),
-        @min(limits.max_per_stage_descriptor_update_after_bind_samplers, limits.max_descriptor_set_update_after_bind_samplers),
+        @min(
+            limits.max_per_stage_descriptor_update_after_bind_sampled_images,
+            limits.max_descriptor_set_update_after_bind_sampled_images,
+        ),
+        @min(
+            limits.max_per_stage_descriptor_update_after_bind_storage_images,
+            limits.max_descriptor_set_update_after_bind_storage_images,
+        ),
+        @min(
+            limits.max_per_stage_descriptor_update_after_bind_samplers,
+            limits.max_descriptor_set_update_after_bind_samplers,
+        ),
     };
     var too_many = false;
     for (sizes, maxima, 0..) |size, max, i| {
@@ -278,7 +300,10 @@ fn checkLimits(limits: *const vk.PhysicalDeviceVulkan12Properties, sizes: [table
     }
     const total = @as(u64, sizes[0]) + sizes[1] + sizes[2];
     if (total > limits.max_per_stage_update_after_bind_resources) {
-        log.warn("{d} entries in all, the device allows {d} per stage", .{ total, limits.max_per_stage_update_after_bind_resources });
+        log.warn("{d} entries in all, the device allows {d} per stage", .{
+            total,
+            limits.max_per_stage_update_after_bind_resources,
+        });
         too_many = true;
     }
     if (too_many) return error.TooManyDescriptors;

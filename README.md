@@ -1,6 +1,9 @@
 # zvkpu
 
-The Vulkan API layer of the stack: instance, device, swapchain, memory, buffers, images, pipelines, descriptor heap, synchronization, compute, ray tracing, GPU profiling and debug. It is window-agnostic and depends on nothing else of ours.
+The GPU API layer of the stack, what `VkAura/` and `WgpuAura/` are in the C++ Aura3D. It is window-agnostic and depends on nothing else of ours.
+
+- **Vulkan:** instance, device, swapchain, memory, buffers, images, pipelines, descriptor heap, synchronization, compute, ray tracing, GPU profiling and debug.
+- **WebGPU:** `zvkpu.wgpu`, through wgpu-native, for the machines Vulkan cannot serve. Only in builds with `-Dwgpu=true`, which download it.
 
 ```sh
 zig build          # build (Zig 0.17.x)

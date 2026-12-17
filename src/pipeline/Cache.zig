@@ -4,8 +4,8 @@
 //! - One cache for all pipelines, safe to use from several threads.
 //!
 //! Watch out
-//! - Check the header before passing old bytes in: vendor id, device id and `pipelineCacheUUID`. A driver update makes old
-//!   data useless, and corrupted files do reach users.
+//! - Check the header before passing old bytes in: vendor id, device id and `pipelineCacheUUID`. A driver update makes
+//!   old data useless, and corrupted files do reach users.
 //! - Write to a temporary file and rename it, so a crash never leaves half a cache. That is the app's job.
 
 const Cache = @This();

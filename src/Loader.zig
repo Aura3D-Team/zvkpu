@@ -1,8 +1,8 @@
 //! Opens the Vulkan loader at runtime and gives everyone else `vkGetInstanceProcAddr`.
 //!
-//! Holds the dynamic library handle and one `vk.BaseWrapper`. Nothing links against Vulkan: `init` opens the system library
-//! on Linux, Android and Windows. `initFromProcAddr` takes the function from the caller instead (GLFW and SDL already
-//! loaded one, and tests can pass a fake).
+//! Holds the dynamic library handle and one `vk.BaseWrapper`. Nothing links against Vulkan: `init` opens the system
+//! library on Linux, Android and Windows. `initFromProcAddr` takes the function from the caller instead (GLFW and SDL
+//! already loaded one, and tests can pass a fake).
 //!
 //! Watch out
 //! - `std.DynLib` needs libc on Linux (`.link_libc = true`). Without it Zig's own ELF loader fails with a misleading
@@ -90,7 +90,10 @@ const WindowsLibrary = struct {
     const windows = std.os.windows;
 
     extern "kernel32" fn LoadLibraryA(name: [*:0]const u8) callconv(.winapi) ?windows.HMODULE;
-    extern "kernel32" fn GetProcAddress(module: windows.HMODULE, name: [*:0]const u8) callconv(.winapi) ?windows.FARPROC;
+    extern "kernel32" fn GetProcAddress(
+        module: windows.HMODULE,
+        name: [*:0]const u8,
+    ) callconv(.winapi) ?windows.FARPROC;
     extern "kernel32" fn FreeLibrary(module: windows.HMODULE) callconv(.winapi) c_int;
 
     fn open(name: [:0]const u8) error{FileNotFound}!WindowsLibrary {

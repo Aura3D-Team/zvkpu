@@ -1,7 +1,7 @@
 //! What a shader receives per draw: one small block holding a root pointer. This file hides the two ways to send it.
 //!
-//! Per-draw data goes into an upload buffer and its 8-byte GPU address is pushed. The shader follows pointers from there,
-//! so changing what a draw reads never changes the pipeline.
+//! Per-draw data goes into an upload buffer and its 8-byte GPU address is pushed. The shader follows pointers from
+//! there, so changing what a draw reads never changes the pipeline.
 //!
 //! - Descriptor heap: no pipeline layout (`layout` must be null, the pipeline gets
 //!   `VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT`). The data is sent with `vkCmdPushDataEXT`.

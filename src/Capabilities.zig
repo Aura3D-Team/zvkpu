@@ -26,6 +26,8 @@ independent_blend: bool = false,
 fill_mode_non_solid: bool = false,
 /// Shaders may read the draw index, base vertex and base instance.
 shader_draw_parameters: bool = false,
+/// Fragment shaders may write buffers and storage images.
+fragment_stores: bool = false,
 maintenance5: bool = false,
 host_image_copy: bool = false,
 
@@ -124,6 +126,7 @@ const core_features = [_]CoreFeature{
     .{ .name = "independent_blend", .part = "core", .feature = "independent_blend" },
     .{ .name = "fill_mode_non_solid", .part = "core", .feature = "fill_mode_non_solid" },
     .{ .name = "shader_draw_parameters", .part = "v11", .feature = "shader_draw_parameters" },
+    .{ .name = "fragment_stores", .part = "core", .feature = "fragment_stores_and_atomics" },
     .{ .name = "maintenance5", .part = "v14", .feature = "maintenance_5" },
     .{ .name = "host_image_copy", .part = "v14", .feature = "host_image_copy" },
 };

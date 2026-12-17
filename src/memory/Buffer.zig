@@ -1,7 +1,7 @@
 //! A range of GPU memory with a pointer you can hand to a shader.
 //!
-//! Holds `handle` and `offset` (the block's VkBuffer), `size`, `address` (GPU pointer) and `mapped`, an optional CPU slice
-//! for upload and readback memory.
+//! Holds `handle` and `offset` (the block's VkBuffer), `size`, `address` (GPU pointer) and `mapped`, an optional CPU
+//! slice for upload and readback memory.
 //!
 //! - The GPU address is the main interface: shaders receive a `u64` and read through it, with no descriptor.
 //! - `handle` + `offset` stay for copies and indirect draws, which still need a `VkBuffer`.

@@ -1,6 +1,7 @@
 //! The `VkInstance`: the app's connection to Vulkan, plus its `vk.InstanceWrapper`.
 //!
-//! Holds the instance handle, the wrapper, the debug messenger (when validation is on) and the enabled instance extensions.
+//! Holds the instance handle, the wrapper, the debug messenger (when validation is on) and the enabled instance
+//! extensions.
 
 const Instance = @This();
 
@@ -41,8 +42,8 @@ pub const Options = struct {
     required_extensions: []const [*:0]const u8 = &.{},
     /// A wish, not a requirement: without the layer, `init` warns and continues.
     validation: Validation = .default,
-    /// Object names and command labels, for validation messages and for tools such as RenderDoc: see `debug.zig`. Always
-    /// on with validation. Turn it on alone to capture a release build.
+    /// Object names and command labels, for validation messages and for tools such as RenderDoc: see `debug.zig`.
+    /// Always on with validation. Turn it on alone to capture a release build.
     debug_names: bool = builtin.mode == .debug,
 };
 

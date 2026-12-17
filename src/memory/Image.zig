@@ -1,14 +1,16 @@
 //! A `VkImage`, its memory, and its format, extent and mip count.
 //!
-//! - Layouts are not tracked. A transition names the use before and after, `image.barrier(.sampled, .color_attachment)`,
-//!   and `sync.ImageUse` holds the one table of layouts.
+//! - Layouts are not tracked. A transition names the use before and after, as in
+//!   `image.barrier(.sampled, .color_attachment)`, and `sync.ImageUse` holds the one table of layouts.
 //! - With the descriptor heap, sampling needs no `VkImageView`. Attachments still do.
-//! - Uploads: `vkCmdCopyBufferToImage2` from an upload buffer, or with `host_image_copy` the CPU writes the image directly.
+//! - Uploads: `vkCmdCopyBufferToImage2` from an upload buffer, or with `host_image_copy` the CPU writes the image
+//!   directly.
 //!
 //! Watch out
 //! - Check the format with `vkGetPhysicalDeviceFormatProperties2` before using it for storage or blending.
 //! - Use `D32_SFLOAT` with reversed Z. sRGB textures use an `_SRGB` format, normal and roughness maps use `_UNORM`.
-//! - Transient attachments (MSAA color, depth never read) should be `TRANSIENT_ATTACHMENT` with lazily allocated memory.
+//! - Transient attachments (MSAA color, depth never read) should be `TRANSIENT_ATTACHMENT` with lazily allocated
+//!   memory.
 
 const Image = @This();
 
@@ -152,7 +154,11 @@ pub const ViewOptions = struct {
 
 /// A view of a part of the image: one mip level to write from a compute shader, one face to draw into. `view` already
 /// covers it all. The caller destroys it, before the image.
-pub fn createView(self: *const Image, device: *const Device, options: ViewOptions) vk.DeviceWrapper.CreateImageViewError!vk.ImageView {
+pub fn createView(
+    self: *const Image,
+    device: *const Device,
+    options: ViewOptions,
+) vk.DeviceWrapper.CreateImageViewError!vk.ImageView {
     return device.proxy().createImageView(&.{
         .image = self.handle,
         .view_type = options.view_type,
@@ -213,7 +219,11 @@ pub fn canWriteFromCpu(device: *const Device, format: vk.Format) bool {
     });
     var properties: vk.PhysicalDeviceProperties2 = .{ .p_next = &copy, .properties = undefined };
     device.instance.getPhysicalDeviceProperties2(device.physical_device, &properties);
-    return std.mem.findScalar(vk.ImageLayout, layouts[0..copy.copy_dst_layout_count], sync.ImageUse.sampled.layout()) != null;
+    return std.mem.findScalar(
+        vk.ImageLayout,
+        layouts[0..copy.copy_dst_layout_count],
+        sync.ImageUse.sampled.layout(),
+    ) != null;
 }
 
 /// Whether `CommandBuffer.generateMips` works for images of `format`. Integer, depth and compressed formats cannot.
