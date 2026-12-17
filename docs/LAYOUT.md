@@ -2,7 +2,7 @@
 
 This doc sets the direction for how code inside zvkpu is organized. It is a map, not an implementation. Names follow [PROJECT_STANDARDS.md](../PROJECT_STANDARDS.md): `PascalCase.zig` is a type, `snake_case.zig` is a namespace.
 
-Every file in the tree below already exists. It holds only comments: what belongs in it, the current way to do it, common mistakes, useful libraries and official links. Read a file's notes, then write the code under them. `root.zig` and `main.zig` also keep the `zig init` sample until real code replaces it.
+Every file in the tree below is implemented. The comment at the top of each says how to use it, what to watch out for, and where the official documentation is.
 
 ## What the setup gives you
 
@@ -12,9 +12,10 @@ Every file in the tree below already exists. It holds only comments: what belong
 | Vulkan bindings | `@import("vulkan")` | [vulkan-zig](https://github.com/Snektron/vulkan-zig), branch `zig-0.17-compat`, generated at build time from `vk.xml` |
 | Vulkan registry | `vulkan_headers` dependency | Vulkan-Headers `v1.4.370`. To move to a newer one, bump it with `zig fetch --save=vulkan_headers git+https://github.com/KhronosGroup/Vulkan-Headers#<tag>` |
 | Library module | `zvkpu` → `src/root.zig` | has the `vulkan` import |
-| Scratch executable | `src/main.zig` | `zig build run` (pass arguments after `--`) |
+| Scratch executable | `src/main.zig` | `zig build run` (pass arguments after `--`): lists the GPUs, then checks one compute shader on the best |
+| Tests | `zig build test`, `zig build test-gpu` | the second needs a Vulkan driver with `VK_EXT_headless_surface`, such as lavapipe |
 
-Nothing links against `libvulkan` at build time. zvkpu loads it at runtime (`libvulkan.so.1`, or `libvulkan.so` on Android; Windows is not supported yet). That keeps the library window-agnostic and cross-compilable.
+Nothing links against `libvulkan` at build time. zvkpu loads it at runtime (`libvulkan.so.1` on Linux, `libvulkan.so` on Android, `vulkan-1.dll` on Windows). That keeps the library window-agnostic and cross-compilable.
 
 Loading at runtime still needs libc on Linux. Without it `std.DynLib` uses Zig's own ELF loader and fails with `error.FileNotFound`, even when `libvulkan.so.1` is installed. That is why `build.zig` sets `.link_libc = true` on the module.
 
@@ -46,8 +47,9 @@ Vulkan 1.4 is the current version, and Khronos has said there is no 1.5 in 2026.
 | Per-draw data | one push constant: the root pointer | `vkCmdPushDataEXT`, with the descriptor heap | bound buffers and sets |
 | Shader objects | `VkShaderModule` | 1.4 / maintenance5: pass SPIR-V directly | |
 | Draws | indirect count | `VK_EXT_mesh_shader`, `VK_EXT_device_generated_commands` | one call per object |
-| Presenting | `VK_KHR_swapchain_maintenance1` (required with a surface): present fences, semaphores per image | `present_wait2`, `VK_EXT_present_timing` | |
-| Uploads | upload buffer + copy | host image copy | |
+| Presenting | `VK_KHR_swapchain`, semaphores per image | `VK_KHR_swapchain_maintenance1`: resizing without waiting. `VK_KHR_present_wait2`: `Swapchain.waitShown` for low latency | |
+| Uploads | upload buffer + copy | host image copy (`Image.writeFromCpu`) | |
+| Threads in one pass | secondary command buffers (`CommandPool.beginSecondary`) | `VK_KHR_maintenance7`: inline draws in the same pass | suspending and resuming passes |
 | Rays | | `VK_KHR_ray_query` first, ray tracing pipeline later | |
 
 Two things to expect soon: `VK_KHR_descriptor_heap` and `VK_KHR_shader_object`. Khronos announced both as in progress at SIGGRAPH 2026, and neither is in the pinned registry. Avoid `VK_EXT_descriptor_buffer`: the registry marks it as deprecated by `VK_EXT_descriptor_heap`.
@@ -58,6 +60,7 @@ Two things to expect soon: `VK_KHR_descriptor_heap` and `VK_KHR_shader_object`. 
 src/
   root.zig              # public face: re-exports below + `pub const vk`
   main.zig              # scratch exe, stays thin
+  shaders/              # only for main.zig: GLSL source and compiled SPIR-V
 
   Loader.zig            # opens libvulkan, gets vkGetInstanceProcAddr, owns BaseWrapper
   Instance.zig          # VkInstance, InstanceWrapper, debug messenger, layers/extensions
@@ -90,14 +93,14 @@ src/
 
   CommandPool.zig
   CommandBuffer.zig     # recording helpers on vk.CommandBufferProxy
-  sync.zig              # namespace: barrier helpers (coarse, synchronization2), Semaphore, Fence
+  sync.zig              # namespace: scopes, image uses, barriers (coarse, synchronization2)
   Swapchain.zig         # takes a vk.SurfaceKHR from the app, never creates windows
 
   rt.zig                # re-exports rt/
   rt/
     AccelerationStructure.zig
 
-  Profiler.zig          # timestamp query pools, per-frame scopes
+  Profiler.zig          # timestamp query pools, per-frame scopes, lined up with the CPU clock
   debug.zig             # namespace: object names, labels, messenger callback → std.log
 ```
 
@@ -132,7 +135,9 @@ Loader
 7. **Explicit allocators and scoped logs.** Every `init` takes a `std.mem.Allocator`. Each file logs through its own scope: `const log = std.log.scoped(.zvkpu_device);`.
 8. **Validation in debug builds.** Debug builds enable `VK_LAYER_KHRONOS_validation` and the debug messenger when they are present, and route the messages to `std.log`. Release builds enable neither.
 
-## Suggested order for M0
+## M0
+
+Done: `zig build run` covers all of it. These were the steps:
 
 1. `Loader`: open the library and load `BaseWrapper`.
 2. `Instance` and `debug`: create the instance and route validation messages to `std.log`.

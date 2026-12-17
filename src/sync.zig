@@ -43,9 +43,9 @@ pub const Scope = struct {
         .stages = .{ .compute_shader = true },
         .access = .{ .shader_read = true, .shader_write = true },
     };
-    /// The vertex and fragment shaders, reading and writing through pointers or storage images.
+    /// The vertex, task, mesh and fragment shaders, reading and writing through pointers or storage images.
     pub const draw: Scope = .{
-        .stages = .{ .vertex_shader = true, .fragment_shader = true },
+        .stages = .{ .pre_rasterization_shaders = true, .fragment_shader = true },
         .access = .{ .shader_read = true, .shader_write = true },
     };
     /// Arguments and counts of `...Indirect` and `...IndirectCount` commands. Read before any shader runs.
@@ -67,7 +67,7 @@ pub const Scope = struct {
         .access = .{ .depth_stencil_attachment_read = true, .depth_stencil_attachment_write = true },
     };
     /// Building acceleration structures: reading the geometry, writing the result and the scratch memory. Needs
-    /// `Capabilities.acceleration_structure`. Shaders that trace read the result with `acceleration_structure_read_khr`.
+    /// `Capabilities.acceleration_structure`. For the shaders that trace: `ray_tracing`, or `compute.tracing()`.
     pub const acceleration_structure_build: Scope = .{
         .stages = .{ .acceleration_structure_build_khr = true },
         .access = .{
@@ -75,6 +75,11 @@ pub const Scope = struct {
             .acceleration_structure_read_khr = true,
             .acceleration_structure_write_khr = true,
         },
+    };
+    /// The shaders of a ray tracing pipeline. Needs `Capabilities.ray_tracing_pipeline`.
+    pub const ray_tracing: Scope = .{
+        .stages = .{ .ray_tracing_shader_khr = true },
+        .access = .{ .shader_read = true, .shader_write = true, .acceleration_structure_read_khr = true },
     };
     /// The CPU, through mapped memory. As a destination, for readback after the GPU wrote.
     pub const host: Scope = .{
@@ -86,6 +91,16 @@ pub const Scope = struct {
         .stages = .{ .all_commands = true },
         .access = .{ .memory_read = true, .memory_write = true },
     };
+
+    /// The same shaders, also tracing rays with ray queries: `Scope.compute.tracing()`. Needs `Capabilities.ray_query`.
+    pub fn tracing(self: Scope) Scope {
+        return self.with(.{ .access = .{ .acceleration_structure_read_khr = true } });
+    }
+
+    /// Both together, when two kinds of work come before or after one barrier.
+    pub fn with(self: Scope, other: Scope) Scope {
+        return .{ .stages = self.stages.merge(other.stages), .access = self.access.merge(other.access) };
+    }
 };
 
 /// What an image is used for on one side of a transition. Each use has its stages, accesses and layout in one place.
@@ -94,10 +109,13 @@ pub const ImageUse = enum {
     undefined,
     transfer_src,
     transfer_dst,
-    /// Read through a sampler by the vertex, fragment or compute shader.
+    /// Read through a sampler by any shader of a draw or dispatch.
     sampled,
     /// Read and written as a storage image by the compute or fragment shader.
     storage,
+    /// `sampled` and `storage` for the shaders of a ray tracing pipeline. Needs `Capabilities.ray_tracing_pipeline`.
+    ray_sampled,
+    ray_storage,
     color_attachment,
     depth_attachment,
     /// Owned by the presentation engine. As `from` it is an image just acquired: its stage is the one the acquire
@@ -110,11 +128,19 @@ pub const ImageUse = enum {
             .transfer_src => .{ .stages = .{ .all_transfer = true }, .access = .{ .transfer_read = true } },
             .transfer_dst => .{ .stages = .{ .all_transfer = true }, .access = .{ .transfer_write = true } },
             .sampled => .{
-                .stages = .{ .vertex_shader = true, .fragment_shader = true, .compute_shader = true },
+                .stages = .{ .pre_rasterization_shaders = true, .fragment_shader = true, .compute_shader = true },
                 .access = .{ .shader_sampled_read = true },
             },
             .storage => .{
                 .stages = .{ .fragment_shader = true, .compute_shader = true },
+                .access = .{ .shader_storage_read = true, .shader_storage_write = true },
+            },
+            .ray_sampled => .{
+                .stages = .{ .ray_tracing_shader_khr = true },
+                .access = .{ .shader_sampled_read = true },
+            },
+            .ray_storage => .{
+                .stages = .{ .ray_tracing_shader_khr = true },
                 .access = .{ .shader_storage_read = true, .shader_storage_write = true },
             },
             .color_attachment => .color_attachment,
@@ -128,8 +154,8 @@ pub const ImageUse = enum {
             .undefined => .undefined,
             .transfer_src => .transfer_src_optimal,
             .transfer_dst => .transfer_dst_optimal,
-            .sampled => .read_only_optimal,
-            .storage => .general,
+            .sampled, .ray_sampled => .read_only_optimal,
+            .storage, .ray_storage => .general,
             .color_attachment, .depth_attachment => .attachment_optimal,
             .present => .present_src_khr,
         };

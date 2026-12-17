@@ -151,6 +151,14 @@ pub fn present(self: *Queue, info: *const vk.PresentInfoKHR) vk.DeviceWrapper.Qu
     return self.queue.presentKHR(info);
 }
 
+/// Waits until the queue has nothing left to do, presents included, which the timeline does not count. Other threads
+/// cannot submit meanwhile.
+pub fn drain(self: *Queue) vk.DeviceWrapper.QueueWaitIdleError!void {
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    return self.queue.waitIdle();
+}
+
 /// Makes a submission on another queue wait until this one reaches `value`:
 /// `compute.submit(.{ .wait_for = &.{graphics.reached(value, stages)} })`.
 pub fn reached(self: *const Queue, value: u64, stages: vk.PipelineStageFlags2) SemaphoreUse {

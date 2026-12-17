@@ -20,6 +20,8 @@ vulkan14: bool = false,
 
 // Core features that a driver may lack.
 sampler_anisotropy: bool = false,
+/// Samplers may return the minimum or maximum of the texels, for depth pyramids.
+sampler_filter_minmax: bool = false,
 /// More than one draw per `vkCmdDrawIndirect`.
 multi_draw_indirect: bool = false,
 /// Without it, `first_instance` must be 0 in indirect draws.
@@ -52,10 +54,12 @@ ray_tracing_pipeline: bool = false,
 memory_budget: bool = false,
 calibrated_timestamps: bool = false,
 device_fault: bool = false,
+/// Object names and command labels reach the driver and the tools: see `debug.zig`. `Instance.Options` turns it on.
+debug_utils: bool = false,
 
 // Presentation. `Device` turns all of these off when it has no surface.
 swapchain: bool = false,
-/// Required with a surface: `Swapchain` frees old swapchains with its present fences.
+/// Present fences: with them `Swapchain` never waits for the GPU when the window changes.
 swapchain_maintenance1: bool = false,
 present_id2: bool = false,
 present_wait2: bool = false,
@@ -120,6 +124,7 @@ const CoreFeature = struct { name: []const u8, part: []const u8, feature: []cons
 
 const core_features = [_]CoreFeature{
     .{ .name = "sampler_anisotropy", .part = "core", .feature = "sampler_anisotropy" },
+    .{ .name = "sampler_filter_minmax", .part = "v12", .feature = "sampler_filter_minmax" },
     .{ .name = "multi_draw_indirect", .part = "core", .feature = "multi_draw_indirect" },
     .{ .name = "draw_indirect_first_instance", .part = "core", .feature = "draw_indirect_first_instance" },
     .{ .name = "independent_blend", .part = "core", .feature = "independent_blend" },
@@ -206,6 +211,8 @@ const extensions = [_]Extension{
         .extensions = &.{extension.khr_device_fault.name},
         .features = &.{"device_fault"},
     },
+    // It belongs to the instance, so there is no device extension to enable.
+    .{ .name = "debug_utils", .extensions = &.{}, .needs_instance = "debug_utils" },
     .{ .name = "swapchain", .extensions = &.{extension.khr_swapchain.name} },
     .{
         .name = "swapchain_maintenance1",

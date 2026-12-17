@@ -9,13 +9,18 @@
 //! try swapchain.present(frame);
 //! ```
 //!
-//! Every binary semaphore belongs to one image of one swapchain, and VK_KHR_swapchain_maintenance1 present fences say
-//! when a replaced swapchain is free. So the app keeps no semaphores of its own, and resizing never waits for the GPU.
+//! Every binary semaphore belongs to one image of one swapchain, so the app keeps none of its own.
+//!
+//! VK_KHR_swapchain_maintenance1 present fences say when a replaced swapchain is free, so resizing never waits for the
+//! GPU. A driver without them, as on many phones, works too: there, replacing a swapchain waits for the queue once.
+//!
+//! For low latency, `waitShown` blocks until an earlier frame is on screen. Read the input after it, not before.
 //!
 //! Links
 //! - Window system integration: https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html
 //! - Semaphore reuse: https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html
 //! - swapchain_maintenance1: https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_swapchain_maintenance1.html
+//! - present_wait2: https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_present_wait2.html
 
 const Swapchain = @This();
 
@@ -37,6 +42,8 @@ retired: std.ArrayList(Generation),
 format: vk.SurfaceFormatKHR,
 extent: vk.Extent2D,
 present_mode: vk.PresentModeKHR,
+/// The present mode the surface was last found to lack, so that rebuilding does not repeat the warning.
+refused_mode: ?vk.PresentModeKHR,
 /// The surface's rotation at the latest build. The images are not pre-rotated: the compositor turns them.
 transform: vk.SurfaceTransformFlagsKHR,
 /// What the app asked for. The next build follows it.
@@ -48,6 +55,12 @@ spare: vk.Semaphore,
 stale: bool,
 /// The index of the image acquired and not yet presented.
 held: ?u32,
+/// Whether presents signal a fence. Without them, a replaced swapchain is freed after waiting for the queue.
+has_fences: bool,
+/// Whether the device can wait for presents. The surface has its own say: see `Generation.can_wait`.
+can_wait: bool,
+/// The number of the latest present. The first is 1.
+last_present: u64,
 device: vk.DeviceProxy,
 instance: vk.InstanceProxy,
 physical_device: vk.PhysicalDevice,
@@ -74,8 +87,12 @@ pub const Options = struct {
 pub const Generation = struct {
     handle: vk.SwapchainKHR,
     images: []Image,
+    /// The number of its first present.
+    first_present: u64,
+    /// Whether `waitShown` can wait for its presents.
+    can_wait: bool,
 
-    const empty: Generation = .{ .handle = .null, .images = &.{} };
+    const empty: Generation = .{ .handle = .null, .images = &.{}, .first_present = 0, .can_wait = false };
 };
 
 pub const Image = struct {
@@ -85,8 +102,10 @@ pub const Image = struct {
     acquired: vk.Semaphore,
     /// Signaled when drawing into it ends. Its present waits for it.
     rendered: vk.Semaphore,
-    /// Signaled when its last present is done with the image and both semaphores.
+    /// Signaled when its last present is done with the image and both semaphores. `.null` without present fences.
     presented: vk.Fence,
+    /// A present that signals `presented` was queued. Without one, nothing ever will.
+    is_queued: bool,
 };
 
 /// An acquired image. Hand it back to `present`.
@@ -102,7 +121,7 @@ pub const Frame = struct {
 
 /// `error.SurfaceLostKHR` from `acquire` or `present`: make a new surface and call `replaceSurface`.
 pub const Error = error{
-    /// The queue cannot present to the surface, or the device was created without `swapchain_maintenance1`.
+    /// The queue cannot present to the surface, or the device was created without one.
     PresentUnsupported,
     /// The surface cannot make images with `Options.usage`.
     UsageUnsupported,
@@ -123,7 +142,9 @@ pub const Error = error{
     vk.DeviceWrapper.ResetFencesError ||
     vk.DeviceWrapper.GetFenceStatusError ||
     vk.DeviceWrapper.AcquireNextImage2KHRError ||
-    vk.DeviceWrapper.QueuePresentKHRError;
+    vk.DeviceWrapper.QueuePresentKHRError ||
+    vk.DeviceWrapper.QueueWaitIdleError ||
+    vk.DeviceWrapper.WaitForPresent2KHRError;
 
 /// Builds the swapchain, unless the window has no size yet. `queue` presents and must be able to reach `surface`:
 /// `device.queues.graphics` can, when the device was created with this surface. The device, the queue and the surface
@@ -135,7 +156,7 @@ pub fn init(
     surface: vk.SurfaceKHR,
     options: Options,
 ) Error!Swapchain {
-    if (!device.capabilities.swapchain_maintenance1) return error.PresentUnsupported;
+    if (!device.capabilities.swapchain) return error.PresentUnsupported;
     const vkd = device.proxy();
     var self: Swapchain = .{
         .current = .empty,
@@ -143,12 +164,16 @@ pub fn init(
         .format = .{ .format = .undefined, .color_space = .srgb_nonlinear_khr },
         .extent = .{ .width = 0, .height = 0 },
         .present_mode = .fifo_khr,
+        .refused_mode = null,
         .transform = .{},
         .options = options,
         .surface = surface,
         .spare = try vkd.createSemaphore(&.{}, null),
         .stale = true,
         .held = null,
+        .has_fences = device.capabilities.swapchain_maintenance1,
+        .can_wait = device.capabilities.present_wait2,
+        .last_present = 0,
         .device = vkd,
         .instance = device.instance,
         .physical_device = device.physical_device,
@@ -206,27 +231,63 @@ pub fn present(self: *Swapchain, frame: Frame) Error!void {
     self.held = null;
     const image = &self.current.images[frame.index];
 
-    // The image came back from the presentation engine since its last present, so this rarely waits.
-    try self.waitPresented(image.presented);
-    try self.device.resetFences(&.{image.presented});
+    if (image.is_queued) {
+        // The image came back from the presentation engine since its last present, so this rarely waits.
+        try self.waitPresented(image);
+        try self.device.resetFences(&.{image.presented});
+        image.is_queued = false;
+    }
 
+    const number = self.last_present + 1;
+    var next: ?*const anyopaque = null;
     const fence: vk.SwapchainPresentFenceInfoKHR = .{ .swapchain_count = 1, .p_fences = @ptrCast(&image.presented) };
+    if (self.has_fences) next = &fence;
+    const id: vk.PresentId2KHR = .{ .p_next = next, .swapchain_count = 1, .p_present_ids = @ptrCast(&number) };
+    if (self.current.can_wait) next = &id;
+
     const result = self.queue.present(&.{
-        .p_next = &fence,
+        .p_next = next,
         .wait_semaphore_count = 1,
         .p_wait_semaphores = @ptrCast(&image.rendered),
         .swapchain_count = 1,
         .p_swapchains = @ptrCast(&self.current.handle),
         .p_image_indices = @ptrCast(&frame.index),
     }) catch |err| switch (err) {
-        // The present is still queued, so its fence still signals.
-        error.OutOfDateKHR => {
+        // Both refuse the image but still queue the present, so its fence still signals.
+        error.OutOfDateKHR, error.SurfaceLostKHR => {
+            image.is_queued = self.has_fences;
+            self.last_present = number;
             self.stale = true;
-            return;
+            return if (err == error.OutOfDateKHR) {} else err;
         },
+        // Nothing was queued: the image stays acquired, and its semaphore signaled. Only a new swapchain gets rid of
+        // both, once the drawing is done.
+        else => {
+            self.stale = true;
+            self.queue.waitIdle() catch {};
+            return err;
+        },
+    };
+    image.is_queued = self.has_fences;
+    self.last_present = number;
+    if (result == .suboptimal_khr) try self.checkSurface();
+}
+
+/// Waits until present `number`, such as `last_present`, is on screen, or `timeout_ns` passed: then it returns false.
+/// Waiting for `last_present` at the start of a frame, before reading the input, keeps at most one frame queued. True
+/// at once where the system cannot tell, and for a swapchain that was replaced since.
+pub fn waitShown(self: *const Swapchain, number: u64, timeout_ns: u64) Error!bool {
+    std.debug.assert(number <= self.last_present);
+    if (!self.current.can_wait or number < self.current.first_present) return true;
+    const result = self.device.waitForPresent2KHR(self.current.handle, &.{
+        .present_id = number,
+        .timeout = timeout_ns,
+    }) catch |err| switch (err) {
+        // Never to be shown. The next `acquire` deals with the cause.
+        error.OutOfDateKHR => return true,
         else => return err,
     };
-    if (result == .suboptimal_khr) try self.checkSurface();
+    return result != .timeout;
 }
 
 /// The window's new size in pixels. Cheap, and free when the size did not change: call it on every window event, or
@@ -279,16 +340,13 @@ fn build(self: *Swapchain) Error!void {
     var mode_count: u32 = modes.len;
     _ = try self.instance.getPhysicalDeviceSurfacePresentModesKHR(self.physical_device, self.surface, &mode_count, &modes);
     const mode = choosePresentMode(modes[0..mode_count], self.options.present_mode);
+    if (mode != self.options.present_mode and self.refused_mode != self.options.present_mode) {
+        log.warn("present mode {any} is not supported: using {any}", .{ self.options.present_mode, mode });
+        self.refused_mode = self.options.present_mode;
+    }
 
-    // Asked for this present mode, because each mode may need a different number of images.
-    var mode_info: vk.SurfacePresentModeKHR = .{ .present_mode = mode };
-    var capabilities2: vk.SurfaceCapabilities2KHR = .{ .surface_capabilities = undefined };
-    try self.instance.getPhysicalDeviceSurfaceCapabilities2KHR(
-        self.physical_device,
-        &.{ .p_next = &mode_info, .surface = self.surface },
-        &capabilities2,
-    );
-    const capabilities = &capabilities2.surface_capabilities;
+    const support = try self.querySupport(mode);
+    const capabilities = &support.capabilities;
 
     const extent = chooseExtent(capabilities, self.options.extent);
     if (extent.width == 0 or extent.height == 0) return;
@@ -297,7 +355,11 @@ fn build(self: *Swapchain) Error!void {
     var format_count: u32 = formats.len;
     _ = try self.instance.getPhysicalDeviceSurfaceFormatsKHR(self.physical_device, self.surface, &format_count, &formats);
     if (format_count == 0) return error.PresentUnsupported;
-    const format = chooseFormat(formats[0..format_count], self.options.formats);
+    const format = chooseFormat(formats[0..format_count], self.options.formats) orelse other: {
+        if (formats[0].format != self.format.format)
+            log.warn("none of the wanted formats is supported: using {any}", .{formats[0].format});
+        break :other formats[0];
+    };
 
     if (!capabilities.supported_usage_flags.contains(self.options.usage)) return error.UsageUnsupported;
     const alpha = try chooseAlpha(capabilities.supported_composite_alpha, self.options.transparent);
@@ -311,6 +373,7 @@ fn build(self: *Swapchain) Error!void {
     try self.retired.ensureUnusedCapacity(self.allocator, 1);
     const old = self.current;
     const created = self.device.createSwapchainKHR(&.{
+        .flags = .{ .present_id_2_khr = support.can_wait, .present_wait_2_khr = support.can_wait },
         .surface = self.surface,
         .min_image_count = count,
         .image_format = format.format,
@@ -328,10 +391,16 @@ fn build(self: *Swapchain) Error!void {
     // The old swapchain is retired by the call even when it fails. Its presents may still run.
     if (old.handle != .null) self.retired.appendAssumeCapacity(old);
     self.current = .empty;
+    if (!self.has_fences) try self.freeRetired();
 
     const handle = try created;
     errdefer self.device.destroySwapchainKHR(handle, null);
-    self.current = .{ .handle = handle, .images = try self.createImages(handle, format.format) };
+    self.current = .{
+        .handle = handle,
+        .images = try self.createImages(handle, format.format),
+        .first_present = self.last_present + 1,
+        .can_wait = support.can_wait,
+    };
 
     self.format = format;
     self.extent = extent;
@@ -341,6 +410,34 @@ fn build(self: *Swapchain) Error!void {
     log.debug("{d}x{d}, {d} images, {any}, {any}", .{
         extent.width, extent.height, self.current.images.len, mode, format.format,
     });
+}
+
+const Support = struct { capabilities: vk.SurfaceCapabilitiesKHR, can_wait: bool };
+
+/// What the surface can do in `mode`: each mode may need a different number of images.
+fn querySupport(self: *const Swapchain, mode: vk.PresentModeKHR) Error!Support {
+    // Without present fences the instance may lack the newer query too.
+    if (!self.has_fences) return .{
+        .capabilities = try self.instance.getPhysicalDeviceSurfaceCapabilitiesKHR(self.physical_device, self.surface),
+        .can_wait = false,
+    };
+
+    var id: vk.SurfaceCapabilitiesPresentId2KHR = .{ .present_id_2_supported = .false };
+    var wait: vk.SurfaceCapabilitiesPresentWait2KHR = .{ .p_next = &id, .present_wait_2_supported = .false };
+    var result: vk.SurfaceCapabilities2KHR = .{
+        .p_next = if (self.can_wait) &wait else null,
+        .surface_capabilities = undefined,
+    };
+    var mode_info: vk.SurfacePresentModeKHR = .{ .present_mode = mode };
+    try self.instance.getPhysicalDeviceSurfaceCapabilities2KHR(
+        self.physical_device,
+        &.{ .p_next = &mode_info, .surface = self.surface },
+        &result,
+    );
+    return .{
+        .capabilities = result.surface_capabilities,
+        .can_wait = id.present_id_2_supported == .true and wait.present_wait_2_supported == .true,
+    };
 }
 
 /// Suboptimal is permanent on some surfaces, such as Android's with the identity transform. Building again only when
@@ -396,9 +493,15 @@ fn createImage(self: *Swapchain, handle: vk.Image, format: vk.Format) Error!Imag
     errdefer self.device.destroySemaphore(acquired, null);
     const rendered = try self.device.createSemaphore(&.{}, null);
     errdefer self.device.destroySemaphore(rendered, null);
-    // Signaled, so the first present of the image finds it ready.
-    const presented = try self.device.createFence(&.{ .flags = .{ .signaled = true } }, null);
-    return .{ .handle = handle, .view = view, .acquired = acquired, .rendered = rendered, .presented = presented };
+    const presented: vk.Fence = if (self.has_fences) try self.device.createFence(&.{}, null) else .null;
+    return .{
+        .handle = handle,
+        .view = view,
+        .acquired = acquired,
+        .rendered = rendered,
+        .presented = presented,
+        .is_queued = false,
+    };
 }
 
 /// Destroys the retired swapchains whose presents are all done. Never waits.
@@ -414,21 +517,32 @@ fn collect(self: *Swapchain) Error!void {
 
 fn isPresented(self: *const Swapchain, generation: Generation) Error!bool {
     for (generation.images) |image| {
-        if (try self.device.getFenceStatus(image.presented) == .not_ready) return false;
+        if (image.is_queued and try self.device.getFenceStatus(image.presented) == .not_ready) return false;
     }
     return true;
 }
 
-/// Blocks until the present that signals `fence` is done. Logs every few seconds meanwhile, so a hang shows.
-fn waitPresented(self: *const Swapchain, fence: vk.Fence) Error!void {
+/// Blocks until the last present of `image` is done. Logs every few seconds meanwhile, so a hang shows.
+fn waitPresented(self: *const Swapchain, image: *const Image) Error!void {
+    if (!image.is_queued) return;
     var waited_s: u64 = 0;
-    while (try self.device.waitForFences(&.{fence}, .true, patience_ns) == .timeout) {
+    while (try self.device.waitForFences(&.{image.presented}, .true, patience_ns) == .timeout) {
         waited_s += patience_ns / std.time.ns_per_s;
         log.warn("still waiting for a present after {d} s", .{waited_s});
     }
 }
 
+/// Without present fences, an idle queue is the sign that a swapchain is free.
+fn freeRetired(self: *Swapchain) Error!void {
+    if (self.retired.items.len == 0) return;
+    try self.queue.drain();
+    for (self.retired.items) |*generation| self.destroy(generation);
+    self.retired.clearRetainingCapacity();
+}
+
 fn destroyAll(self: *Swapchain) void {
+    // Also covers a frame that was drawn and never presented. A lost device ends up here too.
+    self.queue.drain() catch |err| log.warn("the queue did not become idle: {t}", .{err});
     for (self.retired.items) |*generation| self.destroy(generation);
     self.retired.clearRetainingCapacity();
     self.destroy(&self.current);
@@ -436,9 +550,9 @@ fn destroyAll(self: *Swapchain) void {
 
 /// Waits for its presents, then destroys it.
 fn destroy(self: *Swapchain, generation: *Generation) void {
-    for (generation.images) |image| {
+    for (generation.images) |*image| {
         // A lost device also ends up here, and everything still has to be destroyed.
-        self.waitPresented(image.presented) catch |err| log.warn("a present did not finish: {t}", .{err});
+        self.waitPresented(image) catch |err| log.warn("a present did not finish: {t}", .{err});
     }
     for (generation.images) |*image| self.destroyImage(image);
     if (generation.handle != .null) self.device.destroySwapchainKHR(generation.handle, null);
@@ -455,18 +569,16 @@ fn destroyImage(self: *Swapchain, image: *const Image) void {
 
 fn choosePresentMode(available: []const vk.PresentModeKHR, wanted: vk.PresentModeKHR) vk.PresentModeKHR {
     if (std.mem.findScalar(vk.PresentModeKHR, available, wanted) != null) return wanted;
-    log.warn("present mode {any} is not supported: using fifo", .{wanted});
     return .fifo_khr;
 }
 
-fn chooseFormat(available: []const vk.SurfaceFormatKHR, wanted: []const vk.SurfaceFormatKHR) vk.SurfaceFormatKHR {
+fn chooseFormat(available: []const vk.SurfaceFormatKHR, wanted: []const vk.SurfaceFormatKHR) ?vk.SurfaceFormatKHR {
     for (wanted) |format| {
         for (available) |offered| {
             if (offered.format == format.format and offered.color_space == format.color_space) return format;
         }
     }
-    log.warn("none of the wanted formats is supported: using {any}", .{available[0].format});
-    return available[0];
+    return null;
 }
 
 fn chooseAlpha(supported: vk.CompositeAlphaFlagsKHR, transparent: bool) Error!vk.CompositeAlphaFlagsKHR {

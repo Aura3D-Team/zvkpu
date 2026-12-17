@@ -2,18 +2,14 @@
 //!
 //! Holds: the dynamic library handle and one `vk.BaseWrapper`.
 //!
-//! Build it in this order
-//! 1. Open the library: `libvulkan.so.1` on Linux, `libvulkan.so` on Android.
-//! 2. Look up `vkGetInstanceProcAddr`.
-//! 3. `vk.BaseWrapper.load(get_instance_proc_addr)`.
-//! 4. Offer a second init that takes a `vkGetInstanceProcAddr` from the caller. GLFW and SDL already loaded one,
-//!    and tests can pass a fake.
+//! Nothing links against Vulkan. `init` opens the system's library on Linux, Android and Windows, and everything else is
+//! looked up through the one function it exports for that. `initFromProcAddr` takes that function from the caller
+//! instead: GLFW and SDL already loaded one, and tests can pass a fake.
 //!
 //! Watch out
 //! - `std.DynLib` needs libc on Linux. Without it Zig uses its own ELF loader, which fails on libvulkan with a
 //!   misleading `error.FileNotFound`. Set `.link_libc = true` on the module in build.zig (checked on Zig 0.17.1).
-//! - This file does not compile for Windows yet: `std.DynLib` has no Windows implementation in 0.17. To add it, declare
-//!   `LoadLibraryW`, `GetProcAddress` and `FreeLibrary` from kernel32 and open `vulkan-1.dll`.
+//! - `std.DynLib` has no Windows implementation in 0.17, so `WindowsLibrary` below fills in for it there.
 //! - `load` never fails on a missing function. It stores `null`, and calling it later crashes. Check the version
 //!   or the extension before you call.
 //! - Keep this struct in stable memory: the proxies keep a pointer to their wrapper.
@@ -28,9 +24,6 @@
 //! - A machine with no loader falls through to the next backend (WebGPU, then software) instead of failing to start.
 //!   Keep `error.VulkanLoaderNotFound` distinct so zender can do the same.
 //!
-//! Tools
-//! - std: `std.DynLib` on Linux and Android.
-//!
 //! Links
 //! - Loader interface: https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderApplicationInterface.md
 //! - Function pointers: https://docs.vulkan.org/spec/latest/chapters/initialization.html
@@ -43,11 +36,22 @@ const builtin = @import("builtin");
 const vk = @import("vulkan");
 
 /// Null when the caller supplied `vkGetInstanceProcAddr`: then the library is theirs to close.
-library: ?std.DynLib,
+library: ?Library,
 /// `Instance` needs it to load its own wrapper.
 get_instance_proc_addr: vk.PfnGetInstanceProcAddr,
 /// The functions that work before an instance exists.
 base: vk.BaseWrapper,
+
+const is_windows = builtin.os.tag == .windows;
+const Library = if (is_windows) WindowsLibrary else std.DynLib;
+
+/// Where to look, in order. The unversioned name exists on Android, and on Linux with the development package.
+const library_names: []const [:0]const u8 = if (is_windows)
+    &.{"vulkan-1.dll"}
+else if (builtin.abi.isAndroid())
+    &.{"libvulkan.so"}
+else
+    &.{ "libvulkan.so.1", "libvulkan.so" };
 
 pub const Error = error{
     /// No Vulkan loader is installed on this machine.
@@ -58,8 +62,9 @@ pub const Error = error{
 
 /// Opens the system's Vulkan loader. Call `deinit` after every `Instance` made from it is gone.
 pub fn init() Error!Loader {
-    const name = if (builtin.abi.isAndroid()) "libvulkan.so" else "libvulkan.so.1";
-    var library = std.DynLib.open(name) catch return error.VulkanLoaderNotFound;
+    var library = for (library_names) |name| {
+        break Library.open(name) catch continue;
+    } else return error.VulkanLoaderNotFound;
     errdefer library.close();
 
     const get_instance_proc_addr = library.lookup(vk.PfnGetInstanceProcAddr, "vkGetInstanceProcAddr") orelse
@@ -96,3 +101,26 @@ pub fn deinit(self: *Loader) void {
     if (self.library) |*library| library.close();
     self.* = undefined;
 }
+
+/// The part of `std.DynLib` that `init` needs, on top of kernel32.
+const WindowsLibrary = struct {
+    module: windows.HMODULE,
+
+    const windows = std.os.windows;
+
+    extern "kernel32" fn LoadLibraryA(name: [*:0]const u8) callconv(.winapi) ?windows.HMODULE;
+    extern "kernel32" fn GetProcAddress(module: windows.HMODULE, name: [*:0]const u8) callconv(.winapi) ?windows.FARPROC;
+    extern "kernel32" fn FreeLibrary(module: windows.HMODULE) callconv(.winapi) c_int;
+
+    fn open(name: [:0]const u8) error{FileNotFound}!WindowsLibrary {
+        return .{ .module = LoadLibraryA(name) orelse return error.FileNotFound };
+    }
+
+    fn lookup(self: *WindowsLibrary, comptime T: type, name: [:0]const u8) ?T {
+        return @ptrCast(@alignCast(GetProcAddress(self.module, name) orelse return null));
+    }
+
+    fn close(self: *WindowsLibrary) void {
+        _ = FreeLibrary(self.module);
+    }
+};

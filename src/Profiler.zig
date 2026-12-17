@@ -14,7 +14,8 @@
 //! - Scopes overlap on the GPU. Their sum can be larger than the frame, and that is not a bug.
 //! - On tile-based mobile GPUs, timestamps inside a render pass mean little. Measure whole passes.
 //!
-//! Optional: VK_KHR_calibrated_timestamps lines GPU time up with CPU time, so both fit on one timeline.
+//! With `Capabilities.calibrated_timestamps`, `cpu_start_ns` puts GPU scopes on the CPU's timeline. So a trace shows how
+//! long after its recording a frame really ran.
 //!
 //! In Aura3D (C++ 0.13)
 //! - `engine/include/aura/Renderer/Vulkan/VkAura/VkTimestampQuery/`: one query pool per frame, read frames later,
@@ -37,6 +38,7 @@
 const Profiler = @This();
 
 const std = @import("std");
+const builtin = @import("builtin");
 const vk = @import("vulkan");
 const Device = @import("Device.zig");
 
@@ -60,6 +62,11 @@ ticks: [][2]u64,
 slot: u32,
 /// How many scopes are open now.
 depth: u32,
+/// When the results of the latest `beginFrame` started, on the CPU clock: add it to `Result.start_ns`. In nanoseconds,
+/// as `std.Io.Clock.awake` counts them on Linux and Android. Null without results, or where the GPU cannot tell.
+cpu_start_ns: ?u64,
+/// Whether the device can read the GPU's and the CPU's clock together.
+is_calibrated: bool,
 /// Scopes lost so far: too many in one frame, or not finished when they were read.
 dropped: u64,
 allocator: std.mem.Allocator,
@@ -131,6 +138,8 @@ pub fn init(
         .ticks = ticks,
         .slot = 0,
         .depth = 0,
+        .cpu_start_ns = null,
+        .is_calibrated = is_supported and canCalibrate(device),
         .dropped = 0,
         .allocator = allocator,
     };
@@ -153,6 +162,7 @@ pub fn beginFrame(self: *Profiler, slot: u32) vk.DeviceWrapper.GetQueryPoolResul
     std.debug.assert(slot < self.used.len);
     self.slot = slot;
     self.depth = 0;
+    self.cpu_start_ns = null;
     if (self.pool == .null or self.used[slot] == 0) return &.{};
 
     const count = self.used[slot] * 2;
@@ -219,6 +229,7 @@ fn collect(self: *Profiler, slot: u32) []const Result {
         if (!record.is_closed or is_ready == 0) continue;
         if (origin == null or (start -% origin.?) & self.tick_mask > self.tick_mask / 2) origin = start;
     }
+    if (origin) |ticks| self.cpu_start_ns = self.cpuTime(ticks);
 
     var count: usize = 0;
     for (records, 0..) |record, i| {
@@ -241,4 +252,26 @@ fn collect(self: *Profiler, slot: u32) []const Result {
 
 fn nanoseconds(self: *const Profiler, ticks: u64) u64 {
     return @intFromFloat(@as(f64, @floatFromInt(ticks & self.tick_mask)) * self.ns_per_tick);
+}
+
+/// When the GPU's counter showed `ticks`, on the CPU clock.
+fn cpuTime(self: *const Profiler, ticks: u64) ?u64 {
+    if (!self.is_calibrated) return null;
+    var now: [2]u64 = undefined;
+    _ = self.device.getCalibratedTimestampsKHR(&.{
+        .{ .time_domain = .device_khr },
+        .{ .time_domain = .clock_monotonic_khr },
+    }, &now) catch return null;
+    return now[1] -| self.nanoseconds(now[0] -% ticks);
+}
+
+fn canCalibrate(device: *const Device) bool {
+    // Windows counts in another unit, and has no clock in `std.Io` to compare with.
+    if (builtin.os.tag == .windows or !device.capabilities.calibrated_timestamps) return false;
+    var domains: [16]vk.TimeDomainKHR = undefined;
+    var count: u32 = domains.len;
+    _ = device.instance.getPhysicalDeviceCalibrateableTimeDomainsKHR(device.physical_device, &count, &domains) catch
+        return false;
+    return std.mem.findScalar(vk.TimeDomainKHR, domains[0..count], .device_khr) != null and
+        std.mem.findScalar(vk.TimeDomainKHR, domains[0..count], .clock_monotonic_khr) != null;
 }

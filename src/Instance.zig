@@ -49,6 +49,9 @@ pub const Options = struct {
     required_extensions: []const [*:0]const u8 = &.{},
     /// A wish, not a requirement: without the layer, `init` warns and continues.
     validation: Validation = .default,
+    /// Object names and command labels, for validation messages and for tools such as RenderDoc: see `debug.zig`. Always
+    /// on with validation. Turn it on alone to capture a release build.
+    debug_names: bool = builtin.mode == .debug,
 };
 
 /// What this machine really gave us. Check it before calling a function of an optional extension.
@@ -56,9 +59,12 @@ pub const Enabled = struct {
     validation: bool = false,
     /// `VK_EXT_layer_settings`: synchronization and GPU-assisted validation are configured through it.
     layer_settings: bool = false,
+    /// `VK_EXT_debug_utils`: messages, object names and command labels.
     debug_utils: bool = false,
     surface_capabilities2: bool = false,
     surface_maintenance1: bool = false,
+    /// `VK_EXT_swapchain_colorspace`: surfaces also list wide-gamut and HDR formats, for `Swapchain.Options.formats`.
+    swapchain_colorspace: bool = false,
 };
 
 /// `error.ExtensionNotPresent` means a required extension is missing. Its name is in the log.
@@ -92,10 +98,13 @@ pub fn init(allocator: std.mem.Allocator, loader: *const Loader, options: Option
         // It depends on the one above.
         if (enabled.surface_capabilities2)
             enabled.surface_maintenance1 = try extensions.enable(extension.khr_surface_maintenance_1.name);
+        enabled.swapchain_colorspace = try extensions.enable(extension.ext_swapchain_colorspace.name);
     }
 
-    if (options.validation != .off) {
+    if (options.validation != .off or options.debug_names)
         enabled.debug_utils = try extensions.enable(extension.ext_debug_utils.name);
+
+    if (options.validation != .off) {
         enabled.validation = hasLayer(try loader.base.enumerateInstanceLayerPropertiesAlloc(arena), validation_layer);
 
         if (enabled.validation) {
@@ -118,7 +127,8 @@ pub fn init(allocator: std.mem.Allocator, loader: *const Loader, options: Option
     var next: ?*const anyopaque = null;
 
     const messenger_info = debug.messengerCreateInfo();
-    if (enabled.debug_utils) next = &messenger_info;
+    const has_messages = enabled.debug_utils and options.validation != .off;
+    if (has_messages) next = &messenger_info;
 
     const sync: vk.Bool32 = .true;
     const gpu_assisted: vk.Bool32 = .fromBool(options.validation == .gpu_assisted);
@@ -157,7 +167,7 @@ pub fn init(allocator: std.mem.Allocator, loader: *const Loader, options: Option
     wrapper.* = .load(handle, loader.get_instance_proc_addr);
 
     // The messenger in the chain covers only instance creation and destruction. This one covers all the rest.
-    const messenger: ?vk.DebugUtilsMessengerEXT = if (enabled.debug_utils)
+    const messenger: ?vk.DebugUtilsMessengerEXT = if (has_messages)
         wrapper.createDebugUtilsMessengerEXT(handle, &messenger_info, null) catch |err| blk: {
             log.warn("no debug messenger ({t}): validation messages will not be logged", .{err});
             break :blk null;

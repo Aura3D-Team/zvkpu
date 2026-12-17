@@ -118,6 +118,13 @@ pub fn init(allocator: std.mem.Allocator, adapter: *const Adapter, options: Opti
     }, null);
     // Every instance has `vkGetDeviceProcAddr`.
     wrapper.* = .load(handle, adapter.instance.wrapper.dispatch.vkGetDeviceProcAddr.?);
+    // `debug.zig` only has these pointers to see whether names and labels are on, and some loaders return them anyway.
+    if (!capabilities.debug_utils) {
+        wrapper.dispatch.vkSetDebugUtilsObjectNameEXT = null;
+        wrapper.dispatch.vkCmdBeginDebugUtilsLabelEXT = null;
+        wrapper.dispatch.vkCmdEndDebugUtilsLabelEXT = null;
+        wrapper.dispatch.vkCmdInsertDebugUtilsLabelEXT = null;
+    }
 
     log.info("created on {s} with {d} extensions", .{ adapter.name(), extensions.items.len });
 
@@ -157,6 +164,37 @@ pub fn proxy(self: *const Device) vk.DeviceProxy {
 /// meanwhile.
 pub fn waitIdle(self: *const Device) vk.DeviceWrapper.DeviceWaitIdleError!void {
     return self.wrapper.deviceWaitIdle(self.handle);
+}
+
+/// Logs what the driver knows about a crash, such as the bad address a shader read. Call it once after
+/// `error.DeviceLost`, before `deinit`. Says so when the driver cannot tell: see `Capabilities.device_fault`.
+pub fn logFaults(self: *const Device) void {
+    if (!self.capabilities.device_fault) return log.warn("no fault report: the driver lacks VK_KHR_device_fault", .{});
+
+    var reports: [8]vk.DeviceFaultInfoKHR = @splat(std.mem.zeroInit(vk.DeviceFaultInfoKHR, .{}));
+    var count: u32 = reports.len;
+    // A driver may still be collecting them right after the loss.
+    const result = self.wrapper.getDeviceFaultReportsKHR(self.handle, std.time.ns_per_s, &count, &reports) catch |err|
+        return log.warn("no fault report: {t}", .{err});
+    if (result == .timeout or count == 0) return log.warn("the driver reports no fault", .{});
+
+    for (reports[0..count]) |*report| {
+        log.err("GPU fault: {s}", .{std.mem.sliceTo(&report.description, 0)});
+        logAddress("memory", &report.fault_address_info);
+        logAddress("instruction", &report.instruction_address_info);
+        const vendor = &report.vendor_info;
+        if (report.flags.flag_vendor_khr) log.err("  vendor: {s}, code 0x{x}, data 0x{x}", .{
+            std.mem.sliceTo(&vendor.description, 0), vendor.vendor_fault_code, vendor.vendor_fault_data,
+        });
+    }
+}
+
+fn logAddress(what: []const u8, info: *const vk.DeviceFaultAddressInfoKHR) void {
+    if (info.address_type == .none_khr) return;
+    // The address is exact only down to the precision, a power of two.
+    const precision = @max(1, info.address_precision);
+    const first = info.reported_address & ~(precision - 1);
+    log.err("  {s}: {any} at 0x{x} to 0x{x}", .{ what, info.address_type, first, first + precision - 1 });
 }
 
 fn getQueue(vkd: vk.DeviceProxy, adapter: *const Adapter, family: u32) FamilyQueue {

@@ -12,6 +12,8 @@
 //! Entries can be added while earlier frames still run: the bindings are partially bound, updated after bind, and
 //! updated while unused by pending work. Only an index that the GPU may still read must not be removed or reused.
 //!
+//! One thread at a time may add and remove. Reading indices and `bind` are free.
+//!
 //! Links
 //! - Descriptor indexing: https://docs.vulkan.org/guide/latest/extensions/VK_EXT_descriptor_indexing.html
 //! - Specification: https://docs.vulkan.org/spec/latest/chapters/descriptorsets.html
@@ -32,6 +34,10 @@ pool: vk.DescriptorPool,
 set: vk.DescriptorSet,
 /// The free indices of each table, as set bits.
 free: [table_count]std.DynamicBitSetUnmanaged,
+/// What `sampler` made so far. They live as long as the heap.
+cached_samplers: std.ArrayList(CachedSampler),
+/// 1 without anisotropic filtering.
+max_anisotropy: f32,
 /// Ray tracing pipelines bind it too.
 ray_tracing: bool,
 device: vk.DeviceProxy,
@@ -70,6 +76,28 @@ pub const Error = error{
     vk.DeviceWrapper.CreateDescriptorSetLayoutError ||
     vk.DeviceWrapper.CreateDescriptorPoolError ||
     vk.DeviceWrapper.AllocateDescriptorSetsError;
+
+/// How a shader reads a texture.
+pub const SamplerOptions = struct {
+    /// Between texels and between mip levels.
+    filter: vk.Filter = .linear,
+    mipmap: vk.SamplerMipmapMode = .linear,
+    /// Outside 0 to 1.
+    address: vk.SamplerAddressMode = .repeat,
+    /// Sharper textures at flat angles. Lowered to what the device can do; 1 turns it off.
+    anisotropy: f32 = 1,
+    /// For shadow maps: compares with a depth instead of returning the texel.
+    compare: ?vk.CompareOp = null,
+    /// `.min` or `.max` of the texels instead of their average, for depth pyramids. Needs
+    /// `Capabilities.sampler_filter_minmax`.
+    reduction: vk.SamplerReductionMode = .weighted_average,
+    /// With the address mode `.clamp_to_border`.
+    border: vk.BorderColor = .float_transparent_black,
+};
+
+const CachedSampler = struct { options: SamplerOptions, handle: vk.Sampler, index: u32 };
+
+pub const SamplerError = AddError || std.mem.Allocator.Error || vk.DeviceWrapper.CreateSamplerError;
 
 pub const AddError = error{
     /// Every index of the table is in use.
@@ -137,6 +165,11 @@ pub fn init(allocator: std.mem.Allocator, device: *const Device, options: Option
         .pool = pool,
         .set = set,
         .free = free,
+        .cached_samplers = .empty,
+        .max_anisotropy = if (device.capabilities.sampler_anisotropy)
+            device.properties.core.limits.max_sampler_anisotropy
+        else
+            1,
         .ray_tracing = device.capabilities.ray_tracing_pipeline,
         .device = vkd,
         .allocator = allocator,
@@ -146,6 +179,8 @@ pub fn init(allocator: std.mem.Allocator, device: *const Device, options: Option
 /// The GPU must be done with every submission that bound it.
 pub fn deinit(self: *Heap) void {
     for (&self.free) |*bits| bits.deinit(self.allocator);
+    for (self.cached_samplers.items) |cached| self.device.destroySampler(cached.handle, null);
+    self.cached_samplers.deinit(self.allocator);
     // Destroying the pool frees the set.
     self.device.destroyDescriptorPool(self.pool, null);
     self.device.destroyDescriptorSetLayout(self.set_layout, null);
@@ -172,8 +207,44 @@ pub fn addStorageImage(self: *Heap, view: vk.ImageView) AddError!u32 {
     return self.add(.storage_images, .{ .sampler = .null, .image_view = view, .image_layout = sync.ImageUse.storage.layout() });
 }
 
-pub fn addSampler(self: *Heap, sampler: vk.Sampler) AddError!u32 {
-    return self.add(.samplers, .{ .sampler = sampler, .image_view = .null, .image_layout = .undefined });
+/// The index of a sampler with these options. Made the first time and shared from then on, so ask freely: one per
+/// texture would soon reach the limit of some devices, 4000 in all. Never `remove` it.
+pub fn sampler(self: *Heap, options: SamplerOptions) SamplerError!u32 {
+    var wanted = options;
+    wanted.anisotropy = std.math.clamp(options.anisotropy, 1, self.max_anisotropy);
+    for (self.cached_samplers.items) |cached| {
+        if (std.meta.eql(cached.options, wanted)) return cached.index;
+    }
+
+    try self.cached_samplers.ensureUnusedCapacity(self.allocator, 1);
+    const reduction: vk.SamplerReductionModeCreateInfo = .{ .reduction_mode = wanted.reduction };
+    const handle = try self.device.createSampler(&.{
+        .p_next = if (wanted.reduction != .weighted_average) &reduction else null,
+        .mag_filter = wanted.filter,
+        .min_filter = wanted.filter,
+        .mipmap_mode = wanted.mipmap,
+        .address_mode_u = wanted.address,
+        .address_mode_v = wanted.address,
+        .address_mode_w = wanted.address,
+        .mip_lod_bias = 0,
+        .anisotropy_enable = .fromBool(wanted.anisotropy > 1),
+        .max_anisotropy = wanted.anisotropy,
+        .compare_enable = .fromBool(wanted.compare != null),
+        .compare_op = wanted.compare orelse .always,
+        .min_lod = 0,
+        .max_lod = vk.LOD_CLAMP_NONE,
+        .border_color = wanted.border,
+        .unnormalized_coordinates = .false,
+    }, null);
+    errdefer self.device.destroySampler(handle, null);
+    const index = try self.addSampler(handle);
+    self.cached_samplers.appendAssumeCapacity(.{ .options = wanted, .handle = handle, .index = index });
+    return index;
+}
+
+/// A sampler of the app's own, for what `sampler` has no option for.
+pub fn addSampler(self: *Heap, handle: vk.Sampler) AddError!u32 {
+    return self.add(.samplers, .{ .sampler = handle, .image_view = .null, .image_layout = .undefined });
 }
 
 /// Frees an index for reuse. The GPU must be done with every submission that may read it: keep the timeline value of
