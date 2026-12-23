@@ -52,6 +52,7 @@ block_count: std.atomic.Value(u32),
 reserved: std.atomic.Value(vk.DeviceSize),
 used: std.atomic.Value(vk.DeviceSize),
 
+/// Who writes the memory and who reads it.
 pub const Kind = enum {
     /// Fast for the GPU. Textures, meshes, render targets.
     gpu,
@@ -63,6 +64,7 @@ pub const Kind = enum {
     transient,
 };
 
+/// How the heap takes memory from Vulkan.
 pub const Options = struct {
     /// The largest block a class takes from Vulkan at once.
     block_size: vk.DeviceSize = 64 * 1024 * 1024,
@@ -118,6 +120,7 @@ pub const Class = struct {
 /// What the blocks of a class hold.
 pub const Contents = union(enum) { buffer: vk.BufferUsageFlags, image };
 
+/// How much memory the heap holds, and how much of it is in use.
 pub const Stats = struct {
     blocks: u32,
     /// Bytes taken from Vulkan.
@@ -159,7 +162,6 @@ pub fn init(allocator: std.mem.Allocator, _: std.Io, device: *const Device, opti
             .transfer_dst = true,
             .acceleration_structure_storage_khr = has_rays,
             .acceleration_structure_build_input_read_only_khr = has_rays,
-            .shader_binding_table_khr = device.capabilities.ray_tracing_pipeline,
         },
         .families = undefined,
         .family_count = 0,
@@ -252,6 +254,7 @@ pub fn free(self: *Heap, allocation: Allocation) void {
     }
 }
 
+/// The totals now. From any thread.
 pub fn stats(self: *const Heap) Stats {
     return .{
         .blocks = self.block_count.load(.monotonic),
@@ -307,6 +310,7 @@ fn allocate(self: *Heap, request: Request) Error!Allocation {
 fn allocateFrom(self: *Heap, memory_type: u32, request: Request, respect_budget: bool) Error!Allocation {
     const limit = self.blockLimit(memory_type);
     if (!request.alone and request.size <= limit / 2) {
+        // `unit` is a power of two, and `limit` keeps the count small.
         const units: u32 = @intCast(std.math.divCeil(vk.DeviceSize, request.size, request.unit) catch unreachable);
         const bin = binRoundUp(units);
         const slot_size = @as(vk.DeviceSize, binSize(bin)) * request.unit;

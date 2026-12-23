@@ -20,6 +20,8 @@ pub const max_colors = 8;
 const max_secondaries = 32;
 
 cmd: vk.CommandBufferProxy,
+/// The device's choice, from `CommandPool`.
+layouts: sync.Layouts,
 
 /// One image a pass draws into. Its layout must be the one of `sync.ImageUse.color_attachment` or `.depth_attachment`.
 pub const Attachment = struct {
@@ -31,6 +33,7 @@ pub const Attachment = struct {
     /// averaged, depth takes sample 0.
     resolve: vk.ImageView = .null,
 
+    /// What the attachment holds when the pass starts.
     pub const Load = union(enum) {
         /// Keep the contents.
         keep,
@@ -40,6 +43,7 @@ pub const Attachment = struct {
     };
 };
 
+/// What `beginRendering` draws into.
 pub const Pass = struct {
     extent: vk.Extent2D,
     colors: []const Attachment = &.{},
@@ -112,6 +116,11 @@ pub const Region = struct {
     }
 };
 
+/// Moves images from one use to the next, in the device's layouts: see `sync.transition`.
+pub fn transition(self: CommandBuffer, barriers: []const sync.ImageBarrier) void {
+    sync.transition(self.cmd, self.layouts, barriers);
+}
+
 /// Ends recording. The buffer can then be submitted.
 pub fn end(self: CommandBuffer) vk.DeviceWrapper.EndCommandBufferError!void {
     return self.cmd.endCommandBuffer();
@@ -122,13 +131,13 @@ pub fn beginRendering(self: CommandBuffer, pass: Pass) void {
     std.debug.assert(pass.colors.len <= max_colors);
     var colors: [max_colors]vk.RenderingAttachmentInfo = undefined;
     for (pass.colors, colors[0..pass.colors.len]) |attachment, *info|
-        info.* = attachmentInfo(attachment, .color_attachment, .{ .average = true });
+        info.* = attachmentInfo(attachment, .color_attachment, self.layouts, .{ .average = true });
     const depth = if (pass.depth) |attachment|
-        attachmentInfo(attachment, .depth_attachment, .{ .sample_zero = true })
+        attachmentInfo(attachment, .depth_attachment, self.layouts, .{ .sample_zero = true })
     else
         undefined;
     const stencil = if (pass.stencil) |attachment|
-        attachmentInfo(attachment, .depth_attachment, .{ .sample_zero = true })
+        attachmentInfo(attachment, .depth_attachment, self.layouts, .{ .sample_zero = true })
     else
         undefined;
 
@@ -156,6 +165,7 @@ pub fn execute(self: CommandBuffer, secondaries: []const CommandBuffer) void {
     }
 }
 
+/// Ends the pass that `beginRendering` began: stores and resolves its attachments.
 pub fn endRendering(self: CommandBuffer) void {
     self.cmd.endRendering();
 }
@@ -207,7 +217,7 @@ pub fn copyBufferToRegion(
     self.cmd.copyBufferToImage2(&.{
         .src_buffer = src.handle,
         .dst_image = image.handle,
-        .dst_image_layout = sync.ImageUse.transfer_dst.layout(),
+        .dst_image_layout = sync.ImageUse.transfer_dst.layout(self.layouts),
         .region_count = 1,
         .p_regions = @ptrCast(&copy),
     });
@@ -226,7 +236,7 @@ pub fn copyRegionToBuffer(
     const copy = bufferImageCopy(dst, offset, image, region);
     self.cmd.copyImageToBuffer2(&.{
         .src_image = image.handle,
-        .src_image_layout = sync.ImageUse.transfer_src.layout(),
+        .src_image_layout = sync.ImageUse.transfer_src.layout(self.layouts),
         .dst_buffer = dst.handle,
         .region_count = 1,
         .p_regions = @ptrCast(&copy),
@@ -243,7 +253,7 @@ pub fn generateMips(self: CommandBuffer, image: *const Image) void {
     for (1..image.mip_levels) |i| {
         const mip: u32 = @intCast(i);
         ready.base_mip = mip - 1;
-        sync.transition(self.cmd, &.{ready});
+        self.transition(&.{ready});
 
         const blit: vk.ImageBlit2 = .{
             .src_subresource = .{
@@ -263,16 +273,16 @@ pub fn generateMips(self: CommandBuffer, image: *const Image) void {
         };
         self.cmd.blitImage2(&.{
             .src_image = image.handle,
-            .src_image_layout = sync.ImageUse.transfer_src.layout(),
+            .src_image_layout = sync.ImageUse.transfer_src.layout(self.layouts),
             .dst_image = image.handle,
-            .dst_image_layout = sync.ImageUse.transfer_dst.layout(),
+            .dst_image_layout = sync.ImageUse.transfer_dst.layout(self.layouts),
             .region_count = 1,
             .p_regions = @ptrCast(&blit),
             .filter = .linear,
         });
     }
     ready.base_mip = image.mip_levels - 1;
-    sync.transition(self.cmd, &.{ready});
+    self.transition(&.{ready});
 }
 
 /// Sets every 4-byte word of `buffer` to `value`. Its size must be a multiple of 4.
@@ -281,6 +291,7 @@ pub fn fill(self: CommandBuffer, buffer: *const Buffer, value: u32) void {
     self.cmd.fillBuffer(buffer.handle, buffer.offset, buffer.size, value);
 }
 
+/// For the indexed draws that follow, from the start of `buffer`.
 pub fn bindIndexBuffer(self: CommandBuffer, buffer: *const Buffer, index_type: vk.IndexType) void {
     self.cmd.bindIndexBuffer(buffer.handle, buffer.offset, index_type);
 }
@@ -338,13 +349,18 @@ fn corners(extent: vk.Extent3D) [2]vk.Offset3D {
     };
 }
 
-fn attachmentInfo(attachment: Attachment, use: sync.ImageUse, resolve: vk.ResolveModeFlags) vk.RenderingAttachmentInfo {
+fn attachmentInfo(
+    attachment: Attachment,
+    use: sync.ImageUse,
+    layouts: sync.Layouts,
+    resolve: vk.ResolveModeFlags,
+) vk.RenderingAttachmentInfo {
     return .{
         .image_view = attachment.view,
-        .image_layout = use.layout(),
+        .image_layout = use.layout(layouts),
         .resolve_mode = if (attachment.resolve != .null) resolve else .{},
         .resolve_image_view = attachment.resolve,
-        .resolve_image_layout = use.layout(),
+        .resolve_image_layout = use.layout(layouts),
         .load_op = switch (attachment.load) {
             .keep => .load,
             .clear => .clear,

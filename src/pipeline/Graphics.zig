@@ -28,6 +28,7 @@ pub const Error = raster.Error;
 handle: vk.Pipeline,
 topology: vk.PrimitiveTopology,
 
+/// The stages, and what the vertices form.
 pub const Shaders = struct {
     vertex: Shader,
     /// Null for a depth-only pass.

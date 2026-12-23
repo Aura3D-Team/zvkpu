@@ -21,8 +21,11 @@ wrapper: *vk.InstanceWrapper,
 /// Null when validation is off or the messenger could not be created.
 messenger: ?vk.DebugUtilsMessengerEXT,
 enabled: Enabled,
+/// Given at `init`, for the instance's own memory in the driver: see `memory.DriverAllocator`.
+allocation_callbacks: ?*const vk.AllocationCallbacks,
 allocator: std.mem.Allocator,
 
+/// How much the validation layers check. Needs them installed: they come with the Vulkan SDK.
 pub const Validation = enum {
     off,
     /// Core checks and synchronization validation.
@@ -30,9 +33,11 @@ pub const Validation = enum {
     /// Adds checks that run on the GPU, for bad addresses and descriptor indices. Slow.
     gpu_assisted,
 
+    /// On in debug builds.
     pub const default: Validation = if (builtin.mode == .debug) .on else .off;
 };
 
+/// What `init` takes. The names only show in tools and driver logs.
 pub const Options = struct {
     app_name: [:0]const u8 = "zvkpu",
     app_version: vk.Version = vk.makeApiVersion(0, 0, 0, 0),
@@ -45,6 +50,9 @@ pub const Options = struct {
     /// Object names and command labels, for validation messages and for tools such as RenderDoc: see `debug.zig`.
     /// Always on with validation. Turn it on alone to capture a release build.
     debug_names: bool = builtin.mode == .debug,
+    /// The driver's CPU allocations for the instance, to count them: `memory.DriverAllocator.callbacks`. Must outlive
+    /// the instance.
+    allocation_callbacks: ?*const vk.AllocationCallbacks = null,
 };
 
 /// What this machine really gave us. Check it before calling a function of an optional extension.
@@ -156,7 +164,7 @@ pub fn init(allocator: std.mem.Allocator, loader: *const Loader, options: Option
         .pp_enabled_layer_names = layers.items.ptr,
         .enabled_extension_count = @intCast(extensions.names.items.len),
         .pp_enabled_extension_names = extensions.names.items.ptr,
-    }, null);
+    }, options.allocation_callbacks);
     wrapper.* = .load(handle, loader.get_instance_proc_addr);
 
     // The messenger in the chain covers only instance creation and destruction. This one covers all the rest.
@@ -173,6 +181,7 @@ pub fn init(allocator: std.mem.Allocator, loader: *const Loader, options: Option
         .wrapper = wrapper,
         .messenger = messenger,
         .enabled = enabled,
+        .allocation_callbacks = options.allocation_callbacks,
         .allocator = allocator,
     };
 }
@@ -180,7 +189,7 @@ pub fn init(allocator: std.mem.Allocator, loader: *const Loader, options: Option
 /// Destroys the instance. Everything created from it must be destroyed first.
 pub fn deinit(self: *Instance) void {
     if (self.messenger) |messenger| self.wrapper.destroyDebugUtilsMessengerEXT(self.handle, messenger, null);
-    self.wrapper.destroyInstance(self.handle, null);
+    self.wrapper.destroyInstance(self.handle, self.allocation_callbacks);
     self.allocator.destroy(self.wrapper);
     self.* = undefined;
 }

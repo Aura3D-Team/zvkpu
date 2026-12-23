@@ -32,9 +32,9 @@ free: [table_count]std.DynamicBitSetUnmanaged,
 cached_samplers: std.ArrayList(CachedSampler),
 /// 1 without anisotropic filtering.
 max_anisotropy: f32,
-/// Ray tracing pipelines bind it too.
-ray_tracing: bool,
 device: vk.DeviceProxy,
+/// The layout each image entry is written with.
+layouts: sync.Layouts,
 allocator: std.mem.Allocator,
 
 /// The binding of each table in the set.
@@ -169,8 +169,8 @@ pub fn init(allocator: std.mem.Allocator, device: *const Device, options: Option
             device.properties.core.limits.max_sampler_anisotropy
         else
             1,
-        .ray_tracing = device.capabilities.ray_tracing_pipeline,
         .device = vkd,
+        .layouts = .of(device.capabilities),
         .allocator = allocator,
     };
 }
@@ -193,7 +193,6 @@ pub fn bind(self: *const Heap, cmd: vk.CommandBufferProxy, layout: *const Layout
     const sets = (&self.set)[0..1];
     cmd.bindDescriptorSets(.graphics, layout.handle, 0, sets, null);
     cmd.bindDescriptorSets(.compute, layout.handle, 0, sets, null);
-    if (self.ray_tracing) cmd.bindDescriptorSets(.ray_tracing_khr, layout.handle, 0, sets, null);
 }
 
 /// Puts a sampled image view in the next free entry and returns its index. Tip: add a magenta texture first, so a
@@ -204,13 +203,14 @@ pub fn addTexture(self: *Heap, view: vk.ImageView) AddError!u32 {
 
 /// Like `addTexture`, for an image that stays in the layout of `use`: `.general` when shaders also write it.
 pub fn addTextureAs(self: *Heap, view: vk.ImageView, use: sync.ImageUse) AddError!u32 {
-    return self.add(.textures, .{ .sampler = .null, .image_view = view, .image_layout = use.layout() });
+    return self.add(.textures, .{ .sampler = .null, .image_view = view, .image_layout = use.layout(self.layouts) });
 }
 
+/// Like `addTexture`, for an image that shaders write. Its index is among the storage images.
 pub fn addStorageImage(self: *Heap, view: vk.ImageView) AddError!u32 {
     return self.add(
         .storage_images,
-        .{ .sampler = .null, .image_view = view, .image_layout = sync.ImageUse.storage.layout() },
+        .{ .sampler = .null, .image_view = view, .image_layout = sync.ImageUse.storage.layout(self.layouts) },
     );
 }
 

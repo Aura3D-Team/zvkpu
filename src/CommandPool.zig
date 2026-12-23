@@ -13,9 +13,12 @@ const vk = @import("vulkan");
 const Device = @import("Device.zig");
 const Queue = @import("Queue.zig");
 const CommandBuffer = @import("CommandBuffer.zig");
+const sync = @import("sync.zig");
 
 handle: vk.CommandPool,
 device: vk.DeviceProxy,
+/// Given to every command buffer, for the layouts of its barriers, copies and passes.
+layouts: sync.Layouts,
 /// Every buffer allocated so far.
 buffers: std.ArrayList(vk.CommandBuffer),
 /// How many of `buffers` were handed out since the last reset.
@@ -42,6 +45,7 @@ pub fn init(
         // Transient: its buffers are recorded once and reset soon, which drivers allocate differently.
         .handle = try vkd.createCommandPool(&.{ .flags = .{ .transient = true }, .queue_family_index = family }, null),
         .device = vkd,
+        .layouts = .of(device.capabilities),
         .buffers = .empty,
         .used = 0,
         .secondaries = .empty,
@@ -63,7 +67,7 @@ pub fn begin(self: *CommandPool) Error!CommandBuffer {
     const handle = try self.take(.primary, &self.buffers, self.used);
     try self.device.beginCommandBuffer(handle, &.{ .flags = .{ .one_time_submit = true } });
     self.used += 1;
-    return .{ .cmd = .init(handle, self.device.wrapper) };
+    return .{ .cmd = .init(handle, self.device.wrapper), .layouts = self.layouts };
 }
 
 /// A secondary command buffer, begun for a part of one pass. `end` it, and give it to `CommandBuffer.execute` inside a
@@ -77,7 +81,7 @@ pub fn beginSecondary(self: *CommandPool, inheritance: CommandBuffer.Inheritance
         .p_inheritance_info = &.{ .p_next = &pass, .subpass = 0, .occlusion_query_enable = .false },
     });
     self.used_secondaries += 1;
-    return .{ .cmd = .init(handle, self.device.wrapper) };
+    return .{ .cmd = .init(handle, self.device.wrapper), .layouts = self.layouts };
 }
 
 /// Waits until `queue` reaches `value`, the latest submission that used this pool's buffers, then makes them all

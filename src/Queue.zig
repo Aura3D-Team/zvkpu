@@ -50,6 +50,7 @@ pub const SemaphoreUse = struct {
     stages: vk.PipelineStageFlags2 = .{ .all_commands = true },
 };
 
+/// Work for one `submit`, and the semaphores around it.
 pub const Submission = struct {
     commands: []const vk.CommandBuffer = &.{},
     wait_for: []const SemaphoreUse = &.{},

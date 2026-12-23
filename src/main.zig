@@ -1,7 +1,7 @@
-//! Scratch executable (`zig build run`): lists the adapters, then runs one compute shader on the best of them. The
+//! The demo (`zig build run`): lists the adapters, then runs one compute shader on the best of them. The
 //! shader writes through a GPU pointer and the CPU reads the result back. If this works, the whole headless path does.
 //!
-//! Anything with a window belongs to the Aura3D examples, because zvkpu knows nothing about windows.
+//! Anything with a window is in aura3d's examples, because zvkpu knows nothing about windows.
 
 const std = @import("std");
 
@@ -20,7 +20,7 @@ pub fn main(init: std.process.Init) !void {
     var loader: zvkpu.Loader = try .init();
     defer loader.deinit();
 
-    var instance: zvkpu.Instance = try .init(gpa, &loader, .{ .app_name = "zvkpu scratch" });
+    var instance: zvkpu.Instance = try .init(gpa, &loader, .{ .app_name = "zvkpu demo" });
     defer instance.deinit();
     std.log.info("enabled: {any}", .{instance.enabled});
 

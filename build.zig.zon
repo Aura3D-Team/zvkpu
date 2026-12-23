@@ -1,6 +1,6 @@
 .{
     .name = .zvkpu,
-    .version = "0.0.0",
+    .version = "0.1.0",
     .fingerprint = 0x70c628b7845ba3aa, // Changing this has security and trust implications.
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
@@ -48,6 +48,18 @@
             .hash = "N-V-__8AABCr2gO0rrDPgyURACL0DtGwkRTlbT09AZJ6lBtO",
             .lazy = true,
         },
+        .wgpu_android_aarch64 = .{
+            .url = "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-android-aarch64-release.zip",
+            .hash = "N-V-__8AANP92gMj0bJTDLcmtwElCPQQKgga3W3mt87F04uu",
+            .lazy = true,
+        },
+        .wgpu_android_x86_64 = .{
+            .url = "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-android-x86_64-release.zip",
+            .hash = "N-V-__8AAEMD2wOU3TihKy1U7Is3TVMYEOgFywHBlZgxB_Pd",
+            .lazy = true,
+        },
+        // Checks the code for `zig build lint`: only developers of this package download it.
+        .zlinter = .{ .path = "../zlinter", .lazy = true },
     },
     .paths = .{
         "build.zig",

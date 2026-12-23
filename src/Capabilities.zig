@@ -44,7 +44,6 @@ pipeline_binary: bool = false,
 mesh_shader: bool = false,
 acceleration_structure: bool = false,
 ray_query: bool = false,
-ray_tracing_pipeline: bool = false,
 
 // Diagnostics.
 memory_budget: bool = false,
@@ -195,12 +194,6 @@ const extensions = [_]Extension{
         .features = &.{"ray_query"},
         .needs = &.{"acceleration_structure"},
     },
-    .{
-        .name = "ray_tracing_pipeline",
-        .extensions = &.{extension.khr_ray_tracing_pipeline.name},
-        .features = &.{"ray_tracing_pipeline"},
-        .needs = &.{"acceleration_structure"},
-    },
     .{ .name = "memory_budget", .extensions = &.{extension.ext_memory_budget.name} },
     .{ .name = "calibrated_timestamps", .extensions = &.{extension.khr_calibrated_timestamps.name} },
     .{
@@ -296,12 +289,6 @@ pub fn shaderStages(self: Capabilities) vk.ShaderStageFlags {
         .compute = true,
         .task_ext = self.mesh_shader,
         .mesh_ext = self.mesh_shader,
-        .raygen_khr = self.ray_tracing_pipeline,
-        .any_hit_khr = self.ray_tracing_pipeline,
-        .closest_hit_khr = self.ray_tracing_pipeline,
-        .miss_khr = self.ray_tracing_pipeline,
-        .intersection_khr = self.ray_tracing_pipeline,
-        .callable_khr = self.ray_tracing_pipeline,
     };
 }
 
@@ -314,6 +301,18 @@ pub fn appendExtensions(
     inline for (extensions) |row| {
         if (@field(self, row.name)) for (row.extensions) |name| try names.append(allocator, name);
     }
+}
+
+/// Writes the names of the capabilities that are on, separated by spaces: `log.info("{f}", .{capabilities})`.
+pub fn format(self: Capabilities, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    var separator: []const u8 = "";
+    inline for (comptime std.meta.fieldNames(Capabilities)) |name| {
+        if (@field(self, name)) {
+            try writer.print("{s}{s}", .{ separator, name });
+            separator = " ";
+        }
+    }
+    if (separator.len == 0) try writer.writeAll("none");
 }
 
 /// Whether the driver's extension list has `name`.
@@ -357,7 +356,6 @@ pub const FeatureChain = struct {
     mesh_shader: vk.PhysicalDeviceMeshShaderFeaturesEXT = .{},
     acceleration_structure: vk.PhysicalDeviceAccelerationStructureFeaturesKHR = .{},
     ray_query: vk.PhysicalDeviceRayQueryFeaturesKHR = .{},
-    ray_tracing_pipeline: vk.PhysicalDeviceRayTracingPipelineFeaturesKHR = .{},
     device_fault: vk.PhysicalDeviceFaultFeaturesKHR = .{},
     swapchain_maintenance1: vk.PhysicalDeviceSwapchainMaintenance1FeaturesKHR = .{},
     present_id2: vk.PhysicalDevicePresentId2FeaturesKHR = .{},
@@ -417,4 +415,11 @@ pub const FeatureChain = struct {
 pub fn push(chain: *?*anyopaque, node: anytype) void {
     node.p_next = chain.*;
     chain.* = node;
+}
+
+test "format lists the capabilities that are on" {
+    var buffer: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("none", try std.fmt.bufPrint(&buffer, "{f}", .{Capabilities{}}));
+    const some: Capabilities = .{ .mesh_shader = true, .ray_query = true };
+    try std.testing.expectEqualStrings("mesh_shader ray_query", try std.fmt.bufPrint(&buffer, "{f}", .{some}));
 }

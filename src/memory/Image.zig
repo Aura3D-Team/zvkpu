@@ -32,6 +32,7 @@ layers: u32,
 samples: vk.SampleCountFlags,
 allocation: Heap.Allocation,
 
+/// What `init` makes.
 pub const Options = struct {
     format: vk.Format,
     width: u32,
@@ -201,7 +202,9 @@ pub fn writeFromCpu(self: *const Image, device: *const Device, levels: []const [
             .p_regions = @ptrCast(&region),
         });
     }
-    try vkd.transitionImageLayout(&.{self.cpuTransition(.general, sync.ImageUse.sampled.layout())});
+    // With unified layouts the image is already where shaders read it.
+    const sampled = sync.ImageUse.sampled.layout(.of(device.capabilities));
+    if (sampled != .general) try vkd.transitionImageLayout(&.{self.cpuTransition(.general, sampled)});
 }
 
 /// Whether `writeFromCpu` works for images of `format`. Otherwise use an upload buffer.
@@ -222,7 +225,7 @@ pub fn canWriteFromCpu(device: *const Device, format: vk.Format) bool {
     return std.mem.findScalar(
         vk.ImageLayout,
         layouts[0..copy.copy_dst_layout_count],
-        sync.ImageUse.sampled.layout(),
+        sync.ImageUse.sampled.layout(.of(device.capabilities)),
     ) != null;
 }
 

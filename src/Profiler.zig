@@ -46,6 +46,7 @@ is_calibrated: bool,
 dropped: u64,
 allocator: std.mem.Allocator,
 
+/// How much room to reserve for queries.
 pub const Options = struct {
     /// Frames in flight.
     frames: u32 = 2,

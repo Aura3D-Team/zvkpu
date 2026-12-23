@@ -34,6 +34,7 @@ kind: Kind,
 /// Its memory.
 buffer: Buffer,
 
+/// The level: rays go through the top one into the bottom ones.
 pub const Kind = enum {
     /// Triangles, or boxes.
     bottom,
@@ -224,8 +225,8 @@ pub fn compactInto(
     cmd.copyAccelerationStructureKHR(&.{ .src = self.handle, .dst = target.handle, .mode = .compact_khr });
 }
 
-/// Triangles with `f32` x, y, z positions and `u32` indices, both read through GPU addresses. Opaque: no any-hit
-/// shader runs for them.
+/// Triangles with `f32` x, y, z positions and `u32` indices, both read through GPU addresses. Opaque: every hit
+/// counts, and the shader is not asked about it.
 pub fn triangles(
     vertices: vk.DeviceAddress,
     vertex_count: u32,
@@ -248,8 +249,8 @@ pub fn triangles(
     };
 }
 
-/// The `vk.AabbPositionsKHR`s at `address`, `stride` bytes apart, both multiples of 8. An intersection shader decides
-/// what a ray hits inside each box: spheres, voxels, curves. Opaque, like `triangles`.
+/// The `vk.AabbPositionsKHR`s at `address`, `stride` bytes apart, both multiples of 8. The shader that traces
+/// decides what a ray hits inside each box: spheres, voxels, curves. Opaque, like `triangles`.
 pub fn boxes(address: vk.DeviceAddress, stride: vk.DeviceSize) vk.AccelerationStructureGeometryKHR {
     std.debug.assert(address % 8 == 0 and stride % 8 == 0);
     return .{

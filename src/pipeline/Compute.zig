@@ -23,6 +23,7 @@ handle: vk.Pipeline,
 /// The most workgroups one dispatch may have, per dimension.
 max_groups: [3]u32,
 
+/// What `init` compiles.
 pub const Options = struct {
     shader: Shader,
     /// Used for creation only. Compile for the path that `Layout.uses_heap` says.
@@ -64,6 +65,7 @@ pub fn deinit(self: *Compute, device: *const Device) void {
     self.* = undefined;
 }
 
+/// For the dispatches that follow.
 pub fn bind(self: *const Compute, cmd: vk.CommandBufferProxy) void {
     cmd.bindPipeline(.compute, self.handle);
 }
@@ -90,7 +92,7 @@ pub fn groupsFor(items: [3]u32, local_size: [3]u32) [3]u32 {
     var groups: [3]u32 = undefined;
     for (&groups, items, local_size) |*count, item_count, local| {
         std.debug.assert(local > 0);
-        count.* = std.math.divCeil(u32, item_count, local) catch unreachable;
+        count.* = std.math.divCeil(u32, item_count, local) catch unreachable; // `local` is not 0
     }
     return groups;
 }

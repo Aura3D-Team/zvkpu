@@ -1,0 +1,16 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  zig:
+    # The standard, unit tests, Windows and Android builds, the GPU tests on lavapipe, and the benchmark report.
+    uses: Aura3D-Team/aura3d/.github/workflows/zig.yml@main
+    with:
+      siblings: zlinter
+      gpu-tests: true
+      bench: true
+    secrets: inherit

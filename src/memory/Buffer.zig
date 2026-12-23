@@ -29,6 +29,7 @@ address: vk.DeviceAddress,
 mapped: ?[]align(Heap.min_map_alignment) u8,
 allocation: Heap.Allocation,
 
+/// What `init` makes.
 pub const Options = struct {
     /// In bytes, not 0.
     size: vk.DeviceSize,

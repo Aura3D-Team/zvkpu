@@ -60,11 +60,13 @@ physical_device: vk.PhysicalDevice,
 queue: *Queue,
 allocator: std.mem.Allocator,
 
+/// What `init` aims for. The surface decides what is possible.
 pub const Options = struct {
     /// The window's size in pixels. 0x0 means minimized: `acquire` returns null. The surface decides the size where it
     /// can; this one is used where it leaves the size to the app (Wayland).
     extent: vk.Extent2D,
-    /// FIFO, which every surface has, when the surface lacks it.
+    /// When the surface lacks it: mailbox instead of immediate, which also never waits for the display, as Wayland
+    /// compositors often have only that. Else FIFO, which every surface has.
     present_mode: vk.PresentModeKHR = .fifo_khr,
     /// In order of preference. The surface's first format when it has none of them. Must outlive the swapchain.
     formats: []const vk.SurfaceFormatKHR = &.{
@@ -88,6 +90,7 @@ pub const Generation = struct {
     const empty: Generation = .{ .handle = .null, .images = &.{}, .first_present = 0, .can_wait = false };
 };
 
+/// One image of the window, and what tells when it is free again.
 pub const Image = struct {
     handle: vk.Image,
     view: vk.ImageView,
@@ -257,7 +260,7 @@ pub fn present(self: *Swapchain, frame: Frame) Error!void {
         // both, once the drawing is done.
         else => {
             self.stale = true;
-            self.queue.waitIdle() catch {};
+            self.queue.waitIdle() catch {}; // `err` says more
             return err;
         },
     };
@@ -579,7 +582,14 @@ fn destroyImage(self: *Swapchain, image: *const Image) void {
 
 fn choosePresentMode(available: []const vk.PresentModeKHR, wanted: vk.PresentModeKHR) vk.PresentModeKHR {
     if (std.mem.findScalar(vk.PresentModeKHR, available, wanted) != null) return wanted;
-    return .fifo_khr;
+    return if (wanted == .immediate_khr) choosePresentMode(available, .mailbox_khr) else .fifo_khr;
+}
+
+test "a missing present mode falls back to the closest one" {
+    const wayland = [_]vk.PresentModeKHR{ .fifo_khr, .mailbox_khr };
+    try std.testing.expectEqual(.mailbox_khr, choosePresentMode(&wayland, .immediate_khr));
+    try std.testing.expectEqual(.fifo_khr, choosePresentMode(wayland[0..1], .immediate_khr));
+    try std.testing.expectEqual(.fifo_khr, choosePresentMode(&wayland, .fifo_relaxed_khr));
 }
 
 fn chooseFormat(available: []const vk.SurfaceFormatKHR, wanted: []const vk.SurfaceFormatKHR) ?vk.SurfaceFormatKHR {

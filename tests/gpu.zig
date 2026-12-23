@@ -21,10 +21,7 @@ const Context = struct {
         errdefer self.loader.deinit();
 
         self.instance = zvkpu.Instance.init(testing.allocator, &self.loader, .{
-            .required_extensions = &.{
-                vk.instance_extensions.khr_surface.name,
-                vk.instance_extensions.ext_headless_surface.name,
-            },
+            .required_extensions = &zvkpu.surface.headless_extensions,
         }) catch |err| switch (err) {
             error.ExtensionNotPresent => return error.SkipZigTest,
             else => return err,
@@ -32,7 +29,7 @@ const Context = struct {
         errdefer self.instance.deinit();
 
         const vki = self.instance.proxy();
-        self.surface = try vki.createHeadlessSurfaceEXT(&.{}, null);
+        self.surface = try zvkpu.surface.createHeadless(&self.instance);
         errdefer vki.destroySurfaceKHR(self.surface, null);
 
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -83,7 +80,7 @@ const Frames = struct {
 
         const frame = try swapchain.acquire() orelse return false;
         const cb = try pool.begin();
-        zvkpu.sync.transition(cb.cmd, &.{
+        cb.transition(&.{
             .{ .image = frame.image, .from = .present, .to = .color_attachment, .discard = true },
         });
         cb.beginRendering(.{
@@ -93,7 +90,7 @@ const Frames = struct {
             } } } }},
         });
         cb.endRendering();
-        zvkpu.sync.transition(cb.cmd, &.{.{ .image = frame.image, .from = .color_attachment, .to = .present }});
+        cb.transition(&.{.{ .image = frame.image, .from = .color_attachment, .to = .present }});
         try cb.end();
 
         self.values[slot] = try queue.submit(.{
@@ -144,7 +141,7 @@ test "frames survive resizes, minimizing and a replaced surface" {
 
     // A new surface, as after error.SurfaceLostKHR.
     const vki = context.instance.proxy();
-    const surface = try vki.createHeadlessSurfaceEXT(&.{}, null);
+    const surface = try zvkpu.surface.createHeadless(&context.instance);
     try swapchain.replaceSurface(surface);
     vki.destroySurfaceKHR(context.surface, null);
     context.surface = surface;
@@ -186,9 +183,9 @@ test "bindless tables hand out and reuse indices" {
     defer pool.deinit();
     const cb = try pool.begin();
     tables.bind(cb.cmd, &layout);
-    zvkpu.sync.transition(cb.cmd, &.{image.barrier(.undefined, .transfer_dst)});
+    cb.transition(&.{image.barrier(.undefined, .transfer_dst)});
     cb.copyBufferToImage(&upload, 0, &image, 0);
-    zvkpu.sync.transition(cb.cmd, &.{image.barrier(.transfer_dst, .sampled)});
+    cb.transition(&.{image.barrier(.transfer_dst, .sampled)});
     try cb.end();
     try context.queue.wait(try context.queue.submit(.{ .commands = &.{cb.cmd.handle} }));
 }

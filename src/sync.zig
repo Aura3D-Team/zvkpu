@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const vk = @import("vulkan");
+const Capabilities = @import("Capabilities.zig");
 
 /// The most image barriers one `vkCmdPipelineBarrier2` gets. Longer lists are split.
 const max_image_barriers = 8;
@@ -33,6 +34,7 @@ pub const Scope = struct {
         .stages = .{ .all_transfer = true },
         .access = .{ .transfer_read = true, .transfer_write = true },
     };
+    /// Compute shaders, reading and writing through pointers or storage images.
     pub const compute: Scope = .{
         .stages = .{ .compute_shader = true },
         .access = .{ .shader_read = true, .shader_write = true },
@@ -47,10 +49,12 @@ pub const Scope = struct {
         .stages = .{ .draw_indirect = true },
         .access = .{ .indirect_command_read = true },
     };
+    /// Index buffers.
     pub const index: Scope = .{
         .stages = .{ .index_input = true },
         .access = .{ .index_read = true },
     };
+    /// What passes draw into. Blending reads it too.
     pub const color_attachment: Scope = .{
         .stages = .{ .color_attachment_output = true },
         .access = .{ .color_attachment_read = true, .color_attachment_write = true },
@@ -61,7 +65,7 @@ pub const Scope = struct {
         .access = .{ .depth_stencil_attachment_read = true, .depth_stencil_attachment_write = true },
     };
     /// Building acceleration structures: reading the geometry, writing the result and the scratch memory. Needs
-    /// `Capabilities.acceleration_structure`. For the shaders that trace: `ray_tracing`, or `compute.tracing()`.
+    /// `Capabilities.acceleration_structure`. For the shaders that trace: `compute.tracing()`.
     pub const acceleration_structure_build: Scope = .{
         .stages = .{ .acceleration_structure_build_khr = true },
         .access = .{
@@ -69,11 +73,6 @@ pub const Scope = struct {
             .acceleration_structure_read_khr = true,
             .acceleration_structure_write_khr = true,
         },
-    };
-    /// The shaders of a ray tracing pipeline. Needs `Capabilities.ray_tracing_pipeline`.
-    pub const ray_tracing: Scope = .{
-        .stages = .{ .ray_tracing_shader_khr = true },
-        .access = .{ .shader_read = true, .shader_write = true, .acceleration_structure_read_khr = true },
     };
     /// The CPU, through mapped memory. As a destination, for readback after the GPU wrote.
     pub const host: Scope = .{
@@ -97,6 +96,20 @@ pub const Scope = struct {
     }
 };
 
+/// Which layouts images take. One choice per device: `Layouts.of(device.capabilities)`.
+pub const Layouts = enum {
+    /// A layout per use, and a transition between two uses.
+    per_use,
+    /// VK_KHR_unified_image_layouts: `GENERAL` for every use but presenting, as fast as the specific layouts. Moving
+    /// to another use is then a memory dependency, with no layout transition.
+    unified,
+
+    /// What this device should use.
+    pub fn of(capabilities: Capabilities) Layouts {
+        return if (capabilities.unified_image_layouts) .unified else .per_use;
+    }
+};
+
 /// What an image is used for on one side of a transition. Each use has its stages, accesses and layout in one place.
 pub const ImageUse = enum {
     /// A new image: nothing to wait for and no contents. Only as `from`.
@@ -109,15 +122,13 @@ pub const ImageUse = enum {
     storage,
     /// Both of the above without a transition in between: sampled and written by any shader of a draw or dispatch.
     general,
-    /// `sampled` and `storage` for the shaders of a ray tracing pipeline. Needs `Capabilities.ray_tracing_pipeline`.
-    ray_sampled,
-    ray_storage,
     color_attachment,
     depth_attachment,
     /// Owned by the presentation engine. As `from` it is an image just acquired: its stage is the one the acquire
     /// semaphore is waited at (see `Swapchain.Frame`), so the transition runs after that wait.
     present,
 
+    /// The stages and accesses to wait for, or to make wait.
     pub fn scope(use: ImageUse) Scope {
         return switch (use) {
             .undefined => .none,
@@ -135,27 +146,21 @@ pub const ImageUse = enum {
                 .stages = .{ .pre_rasterization_shaders = true, .fragment_shader = true, .compute_shader = true },
                 .access = .{ .shader_sampled_read = true, .shader_storage_read = true, .shader_storage_write = true },
             },
-            .ray_sampled => .{
-                .stages = .{ .ray_tracing_shader_khr = true },
-                .access = .{ .shader_sampled_read = true },
-            },
-            .ray_storage => .{
-                .stages = .{ .ray_tracing_shader_khr = true },
-                .access = .{ .shader_storage_read = true, .shader_storage_write = true },
-            },
             .color_attachment => .color_attachment,
             .depth_attachment => .depth_attachment,
             .present => .{ .stages = .{ .color_attachment_output = true } },
         };
     }
 
-    pub fn layout(use: ImageUse) vk.ImageLayout {
+    /// The layout the image must be in for this use.
+    pub fn layout(use: ImageUse, layouts: Layouts) vk.ImageLayout {
+        if (layouts == .unified and use != .undefined and use != .present) return .general;
         return switch (use) {
             .undefined => .undefined,
             .transfer_src => .transfer_src_optimal,
             .transfer_dst => .transfer_dst_optimal,
-            .sampled, .ray_sampled => .read_only_optimal,
-            .storage, .ray_storage, .general => .general,
+            .sampled => .read_only_optimal,
+            .storage, .general => .general,
             .color_attachment, .depth_attachment => .attachment_optimal,
             .present => .present_src_khr,
         };
@@ -188,13 +193,14 @@ pub fn barrier(cmd: vk.CommandBufferProxy, src: Scope, dst: Scope) void {
     cmd.pipelineBarrier2(&.{ .memory_barrier_count = 1, .p_memory_barriers = @ptrCast(&memory) });
 }
 
-/// Records all of `barriers` together, so the GPU waits once instead of once per image.
-pub fn transition(cmd: vk.CommandBufferProxy, barriers: []const ImageBarrier) void {
+/// Records all of `barriers` together, so the GPU waits once instead of once per image. `CommandBuffer.transition`
+/// passes `layouts` for you.
+pub fn transition(cmd: vk.CommandBufferProxy, layouts: Layouts, barriers: []const ImageBarrier) void {
     var buffer: [max_image_barriers]vk.ImageMemoryBarrier2 = undefined;
     var rest = barriers;
     while (rest.len > 0) {
         const count = @min(rest.len, max_image_barriers);
-        for (rest[0..count], buffer[0..count]) |use, *info| info.* = imageBarrier(use);
+        for (rest[0..count], buffer[0..count]) |use, *info| info.* = imageBarrier(use, layouts);
         cmd.pipelineBarrier2(&.{ .image_memory_barrier_count = @intCast(count), .p_image_memory_barriers = &buffer });
         rest = rest[count..];
     }
@@ -206,7 +212,7 @@ pub fn createTimeline(device: vk.DeviceProxy, initial: u64) vk.DeviceWrapper.Cre
     return device.createSemaphore(&.{ .p_next = &kind }, null);
 }
 
-fn imageBarrier(use: ImageBarrier) vk.ImageMemoryBarrier2 {
+fn imageBarrier(use: ImageBarrier, layouts: Layouts) vk.ImageMemoryBarrier2 {
     const src = use.from.scope();
     const dst = use.to.scope();
     return .{
@@ -214,8 +220,8 @@ fn imageBarrier(use: ImageBarrier) vk.ImageMemoryBarrier2 {
         .src_access_mask = src.access.intersect(writes),
         .dst_stage_mask = dst.stages,
         .dst_access_mask = dst.access,
-        .old_layout = if (use.discard) .undefined else use.from.layout(),
-        .new_layout = use.to.layout(),
+        .old_layout = if (use.discard) .undefined else use.from.layout(layouts),
+        .new_layout = use.to.layout(layouts),
         .src_queue_family_index = vk.QUEUE_FAMILY_IGNORED,
         .dst_queue_family_index = vk.QUEUE_FAMILY_IGNORED,
         .image = use.image,
@@ -230,14 +236,23 @@ fn imageBarrier(use: ImageBarrier) vk.ImageMemoryBarrier2 {
 }
 
 test "source accesses keep only writes" {
-    const info = imageBarrier(.{ .image = .null, .from = .sampled, .to = .color_attachment });
+    const info = imageBarrier(.{ .image = .null, .from = .sampled, .to = .color_attachment }, .per_use);
     try std.testing.expectEqual(vk.AccessFlags2{}, info.src_access_mask);
     try std.testing.expectEqual(vk.ImageLayout.read_only_optimal, info.old_layout);
     try std.testing.expectEqual(vk.ImageLayout.attachment_optimal, info.new_layout);
 }
 
 test "discard waits for the old use but drops its layout" {
-    const info = imageBarrier(.{ .image = .null, .from = .present, .to = .color_attachment, .discard = true });
+    const info = imageBarrier(.{ .image = .null, .from = .present, .to = .color_attachment, .discard = true }, .per_use);
     try std.testing.expect(info.src_stage_mask.color_attachment_output);
     try std.testing.expectEqual(vk.ImageLayout.undefined, info.old_layout);
+}
+
+test "unified layouts keep every use in GENERAL but presenting" {
+    const info = imageBarrier(.{ .image = .null, .from = .transfer_dst, .to = .sampled }, .unified);
+    try std.testing.expectEqual(vk.ImageLayout.general, info.old_layout);
+    try std.testing.expectEqual(vk.ImageLayout.general, info.new_layout);
+    try std.testing.expect(info.src_access_mask.transfer_write);
+    const shown = imageBarrier(.{ .image = .null, .from = .color_attachment, .to = .present }, .unified);
+    try std.testing.expectEqual(vk.ImageLayout.present_src_khr, shown.new_layout);
 }

@@ -25,6 +25,7 @@ pub const Error = raster.Error || error{MeshShaderUnsupported};
 
 handle: vk.Pipeline,
 
+/// The stages that take the place of the vertex shader.
 pub const Shaders = struct {
     /// Null when nothing is culled in clusters.
     task: ?Shader = null,

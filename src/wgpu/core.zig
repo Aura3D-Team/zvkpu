@@ -39,10 +39,12 @@ const objects = .{
     "Sampler",        "ShaderModule",       "Surface",         "Texture",           "TextureView",
 };
 
+/// For wgpu, which copies what it keeps.
 pub fn text(from: []const u8) c.WGPUStringView {
     return .{ .data = from.ptr, .length = from.len };
 }
 
+/// What wgpu says. Empty when it says nothing.
 pub fn slice(from: c.WGPUStringView) []const u8 {
     if (from.data == null) return "";
     return if (from.length == std.math.maxInt(usize)) std.mem.span(from.data) else from.data[0..from.length];

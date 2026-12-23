@@ -19,11 +19,12 @@ is_stale: bool,
 /// The image acquired and not yet presented.
 frame: ?Frame,
 
+/// What `configure` aims for.
 pub const Options = struct {
     /// The window's size in pixels. 0 while it is minimized: `acquire` returns null.
     width: u32,
     height: u32,
-    /// FIFO, which every surface has, when the surface lacks it.
+    /// When the surface lacks it: mailbox instead of immediate, else FIFO, which every surface has.
     present_mode: c.WGPUPresentMode = c.WGPUPresentMode_Fifo,
     /// In order of preference.
     formats: []const c.WGPUTextureFormat = &.{ c.WGPUTextureFormat_BGRA8UnormSrgb, c.WGPUTextureFormat_RGBA8UnormSrgb },
@@ -153,7 +154,11 @@ fn dropFrame(self: *Surface) void {
 fn apply(self: *Surface) core.Error!void {
     const offered = self.capabilities();
     defer c.wgpuSurfaceCapabilitiesFreeMembers(offered);
-    const mode = self.options.present_mode;
+    const mode: c.WGPUPresentMode = for ([_]c.WGPUPresentMode{ self.options.present_mode, c.WGPUPresentMode_Mailbox }) |mode| {
+        // Only immediate falls back to mailbox: the others wait for the display.
+        if (mode != self.options.present_mode and self.options.present_mode != c.WGPUPresentMode_Immediate) continue;
+        if (contains(offered.presentModes, offered.presentModeCount, mode)) break mode;
+    } else c.WGPUPresentMode_Fifo;
     const premultiplied = c.WGPUCompositeAlphaMode_Premultiplied;
     const blends = self.options.transparent and contains(offered.alphaModes, offered.alphaModeCount, premultiplied);
     try self.device.scoped(c.wgpuSurfaceConfigure, .{ self.handle, &.{
@@ -163,10 +168,7 @@ fn apply(self: *Surface) core.Error!void {
             (offered.usages & (c.WGPUTextureUsage_CopySrc | c.WGPUTextureUsage_CopyDst)),
         .width = self.options.width,
         .height = self.options.height,
-        .presentMode = if (contains(offered.presentModes, offered.presentModeCount, mode))
-            mode
-        else
-            c.WGPUPresentMode_Fifo,
+        .presentMode = mode,
         .alphaMode = if (blends) premultiplied else c.WGPUCompositeAlphaMode_Auto,
     } });
     self.is_stale = false;

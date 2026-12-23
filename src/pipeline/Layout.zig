@@ -28,6 +28,7 @@ push_size: u32,
 /// The stages that see the block.
 stages: vk.ShaderStageFlags,
 
+/// What the pipelines of this layout can reach.
 pub const Options = struct {
     /// In bytes, a multiple of 4. Every device has 128.
     push_size: u32 = 128,

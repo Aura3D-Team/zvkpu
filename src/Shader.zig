@@ -85,7 +85,7 @@ pub const Stages = struct {
         return self;
     }
 
-    pub fn deinit(self: Stages) void {
+    pub fn deinit(self: *const Stages) void {
         for (self.infos) |info| self.device.destroyShaderModule(info.module, null);
     }
 

@@ -33,7 +33,6 @@ pub const Properties = struct {
     descriptor_heap: ?vk.PhysicalDeviceDescriptorHeapPropertiesEXT,
     mesh_shader: ?vk.PhysicalDeviceMeshShaderPropertiesEXT,
     acceleration_structure: ?vk.PhysicalDeviceAccelerationStructurePropertiesKHR,
-    ray_tracing_pipeline: ?vk.PhysicalDeviceRayTracingPipelinePropertiesKHR,
 
     /// The highest sample count that color and depth attachments support together.
     pub fn maxSampleCount(self: *const Properties) vk.SampleCountFlags {
@@ -67,6 +66,7 @@ pub const Preference = union(enum) {
     name: []const u8,
 };
 
+/// What `pick` looks for.
 pub const PickOptions = struct {
     preference: Preference = .discrete,
     /// When set, adapters that cannot present to it are passed over.
@@ -118,6 +118,7 @@ pub fn pick(adapters: []const Adapter, options: PickOptions) PickError!*const Ad
     };
 }
 
+/// As the driver reports it, such as "AMD Radeon RX 7800 XT". Valid as long as the adapter.
 pub fn name(self: *const Adapter) []const u8 {
     return std.mem.sliceTo(&self.properties.core.device_name, 0);
 }
@@ -127,6 +128,7 @@ pub fn version(self: *const Adapter) vk.Version {
     return @bitCast(self.properties.core.api_version);
 }
 
+/// Whether the device has `extension`, a name such as `VK_KHR_ray_query`.
 pub fn hasExtension(self: *const Adapter, extension: []const u8) bool {
     return Capabilities.isListed(self.extensions, extension);
 }
@@ -220,7 +222,6 @@ fn query(
             .descriptor_heap = null,
             .mesh_shader = null,
             .acceleration_structure = null,
-            .ray_tracing_pipeline = null,
         },
         .memory = vki.getPhysicalDeviceMemoryProperties(handle),
         .queue_families = try vki.getPhysicalDeviceQueueFamilyPropertiesAlloc(handle, arena),
@@ -249,7 +250,7 @@ fn query(
 fn queryProperties(self: *Adapter) void {
     const properties = &self.properties;
     const core_parts = .{ "v11", "v12", "v13" };
-    const extension_parts = .{ "descriptor_heap", "mesh_shader", "acceleration_structure", "ray_tracing_pipeline" };
+    const extension_parts = .{ "descriptor_heap", "mesh_shader", "acceleration_structure" };
 
     var next: ?*anyopaque = null;
     inline for (core_parts) |part| Capabilities.push(&next, &@field(properties, part));

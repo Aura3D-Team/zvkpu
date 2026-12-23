@@ -34,6 +34,7 @@ is_lost: std.atomic.Value(bool),
 serial: Serial,
 io: std.Io,
 
+/// What `init` takes for the instance.
 pub const InstanceOptions = struct {
     /// The APIs it may run on.
     backends: c.WGPUInstanceBackend = c.WGPUInstanceBackend_Primary,
@@ -41,6 +42,7 @@ pub const InstanceOptions = struct {
     window: ?NativeWindow = null,
 };
 
+/// What `init` asks of the adapter and the device.
 pub const Options = struct {
     label: []const u8 = "zvkpu",
     /// The adapter must be able to present to it.
@@ -51,6 +53,7 @@ pub const Options = struct {
     required_features: []const c.WGPUFeatureName = &.{},
 };
 
+/// What zvkpu itself uses where it can.
 pub const optional_features = [_]c.WGPUFeatureName{
     c.WGPUFeatureName_TextureCompressionBC,
     c.WGPUFeatureName_TextureCompressionASTC,
@@ -72,7 +75,7 @@ pub fn init(io: std.Io, options: InstanceOptions) error{NoAdapter}!Device {
         .displayHandle = if (options.window) |window| displayOf(window) else .{},
     };
     return .{
-        .instance = c.wgpuCreateInstance(&.{ .nextInChain = @constCast(&extras.chain) }) orelse return error.NoAdapter,
+        .instance = c.wgpuCreateInstance(&.{ .nextInChain = @constCast(&extras.chain) }) orelse return error.NoAdapter, // only read
         .adapter = null,
         .handle = null,
         .queue = null,
@@ -128,6 +131,7 @@ pub fn deinit(self: *Device) void {
     self.* = undefined;
 }
 
+/// Whether the device was made with `feature`: a required one, or one of `optional_features` that the GPU has.
 pub fn has(self: *const Device, feature: c.WGPUFeatureName) bool {
     return c.wgpuDeviceHasFeature(self.handle, feature) != 0;
 }
@@ -147,7 +151,7 @@ pub fn createShader(self: *Device, wgsl: []const u8) core.Error!c.WGPUShaderModu
         .chain = .{ .sType = c.WGPUSType_ShaderSourceWGSL },
         .code = core.text(wgsl),
     };
-    return self.create("ShaderModule", &.{ .nextInChain = @constCast(&source.chain) });
+    return self.create("ShaderModule", &.{ .nextInChain = @constCast(&source.chain) }); // only read
 }
 
 /// Runs `function` and returns `error.Rejected` or `error.OutOfMemory` when WebGPU reported a mistake meanwhile, after
@@ -192,6 +196,7 @@ fn popErrors(self: *const Device) core.Error!void {
     };
 }
 
+/// That one `submit` takes.
 pub const max_encoders = 64;
 
 /// Finishes the encoders and runs them in this order. The caller still releases them. Returns the ticket for `wait`.
@@ -225,6 +230,7 @@ pub fn wait(self: *const Device, ticket: u64) error{DeviceLost}!void {
 pub const Mapping = struct {
     state: std.atomic.Value(State) = .init(.unmapped),
 
+    /// `failed` ends there: the buffer will not be mapped.
     pub const State = enum(u8) { unmapped, pending, mapped, failed };
 };
 

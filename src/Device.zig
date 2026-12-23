@@ -24,6 +24,8 @@ capabilities: Capabilities,
 properties: Adapter.Properties,
 memory: vk.PhysicalDeviceMemoryProperties,
 queues: Queues,
+/// Given at `init`, for the device's own memory in the driver: see `memory.DriverAllocator`.
+allocation_callbacks: ?*const vk.AllocationCallbacks,
 allocator: std.mem.Allocator,
 
 /// One queue per family. The optional ones are null when the adapter has no such family: use `graphics`, which can do
@@ -43,6 +45,7 @@ pub const FamilyQueue = struct {
     timestamp_bits: u32,
 };
 
+/// What `init` asks of the device, beyond the features that every device here must have.
 pub const Options = struct {
     /// The window's surface, when there is one. The graphics queue is then able to present to it.
     surface: vk.SurfaceKHR = .null,
@@ -54,6 +57,9 @@ pub const Options = struct {
     /// Feature structs for `required_extensions`, put at the end of the chain. Do not repeat one that is in
     /// `Capabilities.FeatureChain`.
     next: ?*anyopaque = null,
+    /// The driver's CPU allocations for the device, to count them: `memory.DriverAllocator.callbacks`. Must outlive
+    /// the device.
+    allocation_callbacks: ?*const vk.AllocationCallbacks = null,
 };
 
 /// `error.ExtensionNotPresent` means a required extension is missing. Its name is in the log.
@@ -110,7 +116,7 @@ pub fn init(allocator: std.mem.Allocator, adapter: *const Adapter, options: Opti
         .p_queue_create_infos = &queue_infos,
         .enabled_extension_count = @intCast(extensions.items.len),
         .pp_enabled_extension_names = extensions.items.ptr,
-    }, null);
+    }, options.allocation_callbacks);
     // Every instance has `vkGetDeviceProcAddr`.
     wrapper.* = .load(handle, adapter.instance.wrapper.dispatch.vkGetDeviceProcAddr.?);
     // `debug.zig` only has these pointers to see whether names and labels are on, and some loaders return them anyway.
@@ -121,7 +127,11 @@ pub fn init(allocator: std.mem.Allocator, adapter: *const Adapter, options: Opti
         wrapper.dispatch.vkCmdInsertDebugUtilsLabelEXT = null;
     }
 
-    log.info("created on {s} with {d} extensions", .{ adapter.name(), extensions.items.len });
+    const version = adapter.version();
+    log.info("created on {s} ({t}, Vulkan {d}.{d}) with {d} extensions", .{
+        adapter.name(), adapter.properties.core.device_type, version.major, version.minor, extensions.items.len,
+    });
+    log.info("capabilities: {f}", .{capabilities});
 
     const vkd: vk.DeviceProxy = .init(handle, wrapper);
     return .{
@@ -137,6 +147,7 @@ pub fn init(allocator: std.mem.Allocator, adapter: *const Adapter, options: Opti
             .compute = if (families.compute) |family| getQueue(vkd, adapter, family) else null,
             .transfer = if (families.transfer) |family| getQueue(vkd, adapter, family) else null,
         },
+        .allocation_callbacks = options.allocation_callbacks,
         .allocator = allocator,
     };
 }
@@ -145,7 +156,7 @@ pub fn init(allocator: std.mem.Allocator, adapter: *const Adapter, options: Opti
 pub fn deinit(self: *Device) void {
     // A lost device also ends up here, and it still has to be destroyed.
     self.waitIdle() catch |err| log.warn("the device did not become idle: {t}", .{err});
-    self.wrapper.destroyDevice(self.handle, null);
+    self.wrapper.destroyDevice(self.handle, self.allocation_callbacks);
     self.allocator.destroy(self.wrapper);
     self.* = undefined;
 }

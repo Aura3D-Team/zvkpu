@@ -1,96 +1,195 @@
+//! Steps: `zig build` (library checks and the demo), `run`, `test`, `test-leaks`, `test-gpu`, `bench`, `docs`, `lint`.
+//! Module for others: `zvkpu`. Function for their `build.zig`: `androidLibc`.
+
 const std = @import("std");
 
 pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    // Vulkan bindings: vulkan-zig generates `vk.zig` from the official registry (vk.xml)
-    // shipped in Vulkan-Headers. No Vulkan SDK or C headers needed; libvulkan is loaded
-    // at runtime (dlopen / LoadLibrary), so nothing links against the loader here.
+    const ndk = b.option(
+        []const u8,
+        "android_ndk",
+        "The Android NDK, needed for Android targets (default: $ANDROID_NDK_HOME)",
+    ) orelse b.graph.environ_map.get("ANDROID_NDK_HOME");
+
+    // vulkan-zig generates the bindings from the official registry, so no Vulkan SDK is needed. libvulkan is opened at
+    // runtime: nothing links it here.
     const vulkan = b.dependency("vulkan_zig", .{
         .registry = b.dependency("vulkan_headers", .{}).path("registry/vk.xml"),
     }).module("vulkan-zig");
-
-    // The library module consumers import as `@import("zvkpu")`.
-    const mod = b.addModule("zvkpu", .{
+    const zvkpu = b.addModule("zvkpu", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
         // std.DynLib needs libc to open libvulkan on Linux. See src/Loader.zig.
         .link_libc = true,
-        .imports = &.{
-            .{ .name = "vulkan", .module = vulkan },
-        },
+        .imports = &.{.{ .name = "vulkan", .module = vulkan }},
     });
-    try addWgpu(b, mod, target, optimize);
+    const options = b.addOptions();
+    // Named after the package: Zig refuses two packages whose options are the same file.
+    options.addOption([]const u8, "zvkpu_version", @import("build.zig.zon").version);
+    zvkpu.addOptions("build_options", options);
+    try addWgpu(b, zvkpu, try androidSysroot(b, target, ndk));
 
-    // Scratch executable for trying the library while it grows.
-    const exe = b.addExecutable(.{
-        .name = "zvkpu",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zvkpu", .module = mod },
-                .{ .name = "vulkan", .module = vulkan },
-            },
-        }),
+    const programs: Programs = .{ .b = b, .zvkpu = zvkpu, .libc = try androidLibc(b, target, ndk) };
+    const demo = programs.executable("zvkpu", "src/main.zig");
+    b.installArtifact(demo);
+    programs.step("run", "List the GPUs and check a compute shader", demo);
+    programs.step("test", "Run the tests that need no GPU", programs.tests(zvkpu, null));
+    programs.step("test-gpu", "Run the tests that need a Vulkan driver: lavapipe is enough", programs.tests(programs.module("tests/gpu.zig"), null));
+    programs.step("bench", "Draw frames without a window and report their times (--report FILE for JSON)", programs.executable("zvkpu-bench", "bench/frames.zig"));
+
+    const docs = b.addInstallDirectory(.{
+        .source_dir = b.addLibrary(.{ .name = "zvkpu", .root_module = zvkpu }).getEmittedDocs(),
+        .install_dir = .prefix,
+        .install_subdir = "docs",
     });
-    b.installArtifact(exe);
+    b.step("docs", "Write the API documentation to zig-out/docs").dependOn(&docs.step);
+    // For developers of this package. Its users do not need zlinter.
+    if (b.isRoot()) if (b.lazyDependency("zlinter", .{ .optimize = .ReleaseSafe })) |zlinter| {
+        const lint = b.addRunArtifact(zlinter.artifact("zlinter"));
+        lint.addPassthruArgs();
+        b.step("lint", "Check the code against PROJECT_STANDARDS.md (-- --fix formats it)").dependOn(&lint.step);
 
-    const run_cmd = b.addRunArtifact(exe);
-    run_cmd.step.dependOn(b.getInstallStep());
-    run_cmd.addPassthruArgs();
-    b.step("run", "Run the scratch executable").dependOn(&run_cmd.step);
+        const leak_runner: std.Build.Step.Compile.TestRunner = .{ .path = zlinter.namedLazyPath("leak_runner"), .mode = .simple };
+        programs.step("test-leaks", "Run the tests with each allocation failing in turn", programs.tests(zvkpu, leak_runner));
+    };
+}
 
-    // Unit tests of every file, through root.zig. They need no GPU.
-    const unit_tests = b.addRunArtifact(b.addTest(.{ .root_module = mod }));
-    // Tests that create a device and a swapchain. They need a Vulkan driver: lavapipe is enough.
-    const gpu_tests = b.addRunArtifact(b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/gpu.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "zvkpu", .module = mod }},
-        }),
-    }));
-    b.step("test", "Run the unit tests").dependOn(&unit_tests.step);
-    b.step("test-gpu", "Run the tests that need a Vulkan driver").dependOn(&gpu_tests.step);
+/// Everything here that is run, set up alike.
+const Programs = struct {
+    b: *std.Build,
+    zvkpu: *std.Build.Module,
+    libc: ?std.Build.LazyPath,
+
+    fn module(self: Programs, path: []const u8) *std.Build.Module {
+        return self.b.createModule(.{
+            .root_source_file = self.b.path(path),
+            .target = self.zvkpu.resolved_target,
+            .optimize = self.zvkpu.optimize,
+            .imports = &.{.{ .name = "zvkpu", .module = self.zvkpu }},
+        });
+    }
+
+    fn executable(self: Programs, name: []const u8, path: []const u8) *std.Build.Step.Compile {
+        return self.finish(self.b.addExecutable(.{ .name = name, .root_module = self.module(path) }));
+    }
+
+    /// Null is Zig's own runner.
+    fn tests(self: Programs, root: *std.Build.Module, runner: ?std.Build.Step.Compile.TestRunner) *std.Build.Step.Compile {
+        return self.finish(self.b.addTest(.{ .root_module = root, .test_runner = runner }));
+    }
+
+    fn finish(self: Programs, compile: *std.Build.Step.Compile) *std.Build.Step.Compile {
+        compile.setLibCFile(self.libc);
+        // Bionic links only dynamically. Elsewhere Zig chooses.
+        if (self.libc != null) compile.linkage = .dynamic;
+        return compile;
+    }
+
+    /// Arguments after `--` reach the program.
+    fn step(self: Programs, name: []const u8, description: []const u8, program: *std.Build.Step.Compile) void {
+        const run = self.b.addRunArtifact(program);
+        if (program.kind == .exe) run.addPassthruArgs();
+        self.b.step(name, description).dependOn(&run.step);
+    }
+};
+
+/// The libc of the Android NDK at `ndk`, as a libc file for `Compile.setLibCFile`. Null when `target` is not Android.
+/// Every executable or library that imports zvkpu for Android needs it, so apps call this from their own `build.zig`:
+/// `artifact.setLibCFile(try @import("zvkpu").androidLibc(b, target, ndk))`.
+pub fn androidLibc(b: *std.Build, target: std.Build.ResolvedTarget, ndk: ?[]const u8) !?std.Build.LazyPath {
+    const sysroot = try androidSysroot(b, target, ndk) orelse return null;
+    // The NDK keeps crtbegin with the rest of the C runtime, where a GCC toolchain has its own directory for it.
+    const contents = b.fmt(
+        \\include_dir={s}
+        \\sys_include_dir={s}
+        \\crt_dir={s}
+        \\msvc_lib_dir=
+        \\kernel32_lib_dir=
+        \\cc_dir={s}
+        \\darwin_sdk_dir=
+        \\
+    , .{ sysroot.include, sysroot.arch_include, sysroot.lib, sysroot.lib });
+    return b.addWriteFiles().add("android-libc.txt", contents);
+}
+
+/// Directories of `<ndk>/toolchains/llvm/prebuilt/<host>/sysroot/usr`.
+const AndroidSysroot = struct {
+    include: []const u8,
+    /// The headers that differ between architectures.
+    arch_include: []const u8,
+    /// The C runtime and the system libraries of the target's API level.
+    lib: []const u8,
+};
+
+fn androidSysroot(b: *std.Build, target: std.Build.ResolvedTarget, ndk: ?[]const u8) !?AndroidSysroot {
+    if (!target.result.abi.isAndroid()) return null;
+    const root = ndk orelse {
+        std.log.err("an Android target needs the NDK: pass -Dandroid_ndk=<path> or set ANDROID_NDK_HOME", .{});
+        return error.AndroidNdkMissing;
+    };
+    const host = switch (b.graph.host.result.os.tag) {
+        .linux => "linux-x86_64",
+        .macos => "darwin-x86_64", // The NDK ships one macOS toolchain, a universal binary under this name.
+        .windows => "windows-x86_64",
+        else => return error.AndroidNdkUnsupportedHost,
+    };
+    const triple = switch (target.result.cpu.arch) {
+        .aarch64 => "aarch64-linux-android",
+        .x86_64 => "x86_64-linux-android",
+        else => return error.AndroidArchUnsupported,
+    };
+    const usr = b.pathJoin(&.{ root, "toolchains", "llvm", "prebuilt", host, "sysroot", "usr" });
+    // The API level is part of the target: aarch64-linux-android.29 by default.
+    const api = b.fmt("{d}", .{target.result.os.version_range.linux.android});
+    return .{
+        .include = b.pathJoin(&.{ usr, "include" }),
+        .arch_include = b.pathJoin(&.{ usr, "include", triple }),
+        .lib = b.pathJoin(&.{ usr, "lib", triple, api }),
+    };
 }
 
 /// Links the official static library of wgpu-native, and translates its C header.
-fn addWgpu(
-    b: *std.Build,
-    mod: *std.Build.Module,
-    target: std.Build.ResolvedTarget,
-    optimize: std.builtin.Optimize,
-) !void {
+fn addWgpu(b: *std.Build, zvkpu: *std.Build.Module, android: ?AndroidSysroot) !void {
+    const target = zvkpu.resolved_target.?;
     const os = target.result.os.tag;
     const is_msvc = target.result.abi == .msvc;
-    const release = try b.dependencyLazy(b.fmt("wgpu_{t}_{t}{s}", .{
-        os,
+    // Android is Linux to Zig, with its own wgpu-native release.
+    const release = try b.dependencyLazy(b.fmt("wgpu_{s}_{t}{s}", .{
+        if (android != null) "android" else @tagName(os),
         target.result.cpu.arch,
         if (os != .windows) "" else if (is_msvc) "_msvc" else "_gnu",
     }), .{});
 
     const header = b.addTranslateC(.{
         .root_source_file = release.path("include/webgpu/wgpu.h"),
-        .target = target,
-        .optimize = optimize,
+        // translate-c takes no libc file, so it cannot see the NDK. The header uses only fixed-width integers, pointers
+        // and size_t, laid out the same with musl, whose headers come with Zig.
+        .target = if (android == null) target else b.resolveTargetQuery(.{
+            .cpu_arch = target.result.cpu.arch,
+            .os_tag = .linux,
+            .abi = .musl,
+        }),
+        .optimize = zvkpu.optimize.?,
     });
-    mod.addImport("webgpu", header.createModule());
+    zvkpu.addImport("webgpu", header.createModule());
 
-    mod.link_libc = true;
-    mod.addObjectFile(release.path(if (is_msvc) "lib/wgpu_native.lib" else "lib/libwgpu_native.a"));
+    zvkpu.addObjectFile(release.path(if (is_msvc) "lib/wgpu_native.lib" else "lib/libwgpu_native.a"));
     // What the Rust library calls: an unwinder, and the system.
+    if (!is_msvc) zvkpu.link_libcpp = true;
     switch (os) {
         .macos => for ([_][]const u8{ "Metal", "QuartzCore", "Foundation", "CoreFoundation" }) |name|
-            mod.linkFramework(name, .{}),
+            zvkpu.linkFramework(name, .{}),
         .windows => for ([_][]const u8{
             "ws2_32", "userenv", "ntdll", "d3dcompiler_47", "opengl32", "ole32", "oleaut32", "propsys",
         }) |name|
-            mod.linkSystemLibrary(name, .{}),
+            zvkpu.linkSystemLibrary(name, .{}),
         else => {},
     }
-    if (!is_msvc) mod.link_libcpp = true;
+    // ANativeWindow for surfaces, and the system log, from the directory of the NDK's libc.
+    if (android) |sysroot| {
+        zvkpu.addLibraryPath(.{ .cwd_relative = sysroot.lib });
+        for ([_][]const u8{ "android", "log" }) |name| zvkpu.linkSystemLibrary(name, .{});
+    }
 }

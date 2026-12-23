@@ -5,6 +5,11 @@
 //!
 //! Zig only compiles what something uses, so the `refAll` test below keeps every declaration compiling.
 
+const std = @import("std");
+
+/// Of this package, as its `build.zig.zon` says.
+pub const version = @import("build_options").zvkpu_version;
+
 /// The Vulkan bindings. Use these, so your `vk` types are the same as zvkpu's.
 pub const vk = @import("vulkan");
 
@@ -25,6 +30,11 @@ pub const Shader = @import("Shader.zig");
 pub const pipeline = @import("pipeline.zig");
 pub const rt = @import("rt.zig");
 pub const Profiler = @import("Profiler.zig");
+/// CPU time per phase of a frame: `PhaseTimer(MyPhases)`.
+pub const PhaseTimer = @import("phase_timer.zig").PhaseTimer;
+pub const Metrics = @import("Metrics.zig");
+pub const stats = @import("stats.zig");
+pub const TrackingAllocator = @import("TrackingAllocator.zig");
 pub const debug = @import("debug.zig");
 pub const surface = @import("surface.zig");
 
@@ -37,7 +47,6 @@ test {
 }
 
 fn refAll(comptime T: type) void {
-    const std = @import("std");
     inline for (comptime std.meta.declarations(T)) |name| {
         // The bindings are generated and large. They are checked where zvkpu uses them.
         if (comptime (std.mem.eql(u8, name, "vk") or std.mem.eql(u8, name, "c"))) continue;

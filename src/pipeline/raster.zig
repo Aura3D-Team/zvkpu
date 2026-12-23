@@ -8,6 +8,7 @@ const Shader = @import("../Shader.zig");
 const Cache = @import("Cache.zig");
 const Layout = @import("Layout.zig");
 
+/// What graphics and mesh pipelines share.
 pub const Options = struct {
     /// Used for creation only. Compile for the path that `Layout.uses_heap` says.
     layout: *const Layout,
@@ -25,6 +26,7 @@ pub const Options = struct {
     view_mask: u32 = 0,
 };
 
+/// One color attachment, and how the pipeline writes to it.
 pub const ColorTarget = struct {
     format: vk.Format,
     /// Null overwrites. Targets may only differ with the `independent_blend` capability.
@@ -37,6 +39,7 @@ pub const Blend = struct {
     color: Equation,
     alpha: Equation,
 
+    /// How the source and the destination make one result.
     pub const Equation = struct {
         source: vk.BlendFactor,
         destination: vk.BlendFactor,
@@ -74,6 +77,7 @@ pub const DynamicState = struct {
     /// Pushes depth away from the camera, for shadow maps.
     depth_bias: ?DepthBias = null,
 
+    /// The bias is `constant`, plus `slope` times how steep the triangle is.
     pub const DepthBias = struct { constant: f32, slope: f32 };
 
     /// Covers the whole target, with Y up: the viewport height is negative, so projection matrices need no flip.
@@ -92,6 +96,7 @@ pub const DynamicState = struct {
         };
     }
 
+    /// Sets all of it.
     pub fn apply(self: DynamicState, cmd: vk.CommandBufferProxy) void {
         cmd.setViewportWithCount(&.{self.viewport});
         cmd.setScissorWithCount(&.{self.scissor});
