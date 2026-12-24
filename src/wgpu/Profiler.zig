@@ -27,7 +27,8 @@ allocator: std.mem.Allocator,
 
 const Slot = struct { readback: c.WGPUBuffer, mapping: Device.Mapping, used: u32 };
 
-/// Needs `WGPUFeatureName_TimestampQuery`. `device` must outlive the profiler. The caller calls `deinit`.
+/// Needs `WGPUFeatureName_TimestampQuery`. Not on the web, since `beginFrame` waits. `device` must outlive the profiler.
+/// The caller calls `deinit`.
 pub fn init(allocator: std.mem.Allocator, device: *Device, options: Options) core.Error!Profiler {
     const size = options.max_scopes * @sizeOf([2]u64);
     var self: Profiler = .{

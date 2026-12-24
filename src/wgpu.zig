@@ -1,4 +1,5 @@
-//! WebGPU through wgpu-native, on Metal, D3D12 or Vulkan: for the machines the Vulkan side of zvkpu cannot run on.
+//! WebGPU through wgpu-native, on Metal, D3D12 or Vulkan: for the machines the Vulkan side of zvkpu cannot run on. And
+//! through the browser's own, on the web.
 //! Re-exports `wgpu/`, so callers write `zvkpu.wgpu.Device`.
 
 const core = @import("wgpu/core.zig");
@@ -9,6 +10,7 @@ pub const Error = core.Error;
 pub const release = core.release;
 pub const text = core.text;
 pub const slice = core.slice;
+pub const is_web = core.is_web;
 pub const rest = core.rest;
 pub const whole_size = core.whole_size;
 

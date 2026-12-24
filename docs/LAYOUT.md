@@ -30,7 +30,7 @@ Keep the wrapper in stable memory and hand out proxies. Wrapper pointers stay ou
 
 Names lose their prefix: `VK_EXT_debug_utils` is `vk.instance_extensions.ext_debug_utils`, and flags are packed structs without `_BIT`, as in `.{ .compute_shader = true }`. The notes in the files use the C names, because that is what the Vulkan documentation uses.
 
-Re-export the bindings from `root.zig` (`pub const vk = @import("vulkan");`). Then zender and the examples use the same `vk` types as zvkpu does, and `gpu.native()` stays honest.
+Re-export the bindings from `root.zig` (`pub const vk = @import("vulkan");`). Then users have the same `vk` types as zvkpu does.
 
 ## Which Vulkan features, and what to fall back to
 
@@ -107,8 +107,10 @@ src/
   debug.zig             # namespace: object names, labels, messenger callback → std.log
   surface.zig           # native window handles, for Vulkan and WebGPU; the Vulkan surface
 
-  wgpu.zig              # re-exports wgpu/, and the C API as `c`
+  wgpu.zig              # re-exports wgpu/, and the C API as `c`. In a browser too: `is_web`
   wgpu/
+    web.js              # what a page does: opens the GPU before `main`, since nothing can wait there
+    webgpu.h            # the header that is translated for the web
     core.zig            # internal: what the others share
     Device.zig          # instance, adapter, device, queue; callbacks become errors
     Surface.zig         # the window's images, like Swapchain
@@ -149,9 +151,9 @@ wgpu/core
 ## Design rules specific to zvkpu
 
 1. **Window-agnostic.** `Instance.init` accepts extra instance extensions from the caller, such as the ones GLFW or SDL say are needed. `Swapchain.init` takes a `vk.SurfaceKHR`, which the app creates itself or through `surface.create` from its native handles. zvkpu has no windowing code and no windowing import.
-2. **Knows nothing of ours.** No zender and no framework types. zender adapts to zvkpu, never the other way.
+2. **Knows nothing of ours.** No zender and no framework types. aura3d's backends adapt to zvkpu, never the other way.
 3. **Expose, don't hide.** Every wrapper type exposes its raw handle (`buffer.handle`) and the `vk.DeviceProxy`, so callers can always fall back to plain Vulkan.
-4. **Capabilities are data.** `Capabilities` is a plain struct of bools and limits filled from the adapter queries (mesh shaders, ray query, descriptor heap, unified image layouts). zender turns it into its comptime capability declaration. zvkpu itself stays runtime-honest.
+4. **Capabilities are data.** `Capabilities` is a plain struct of bools and limits filled from the adapter queries (mesh shaders, ray query, descriptor heap, unified image layouts). zvkpu stays runtime-honest.
 5. **Hard floor at init.** `Device.init` fails with a named error (`error.Vulkan13Unsupported`, `error.BufferDeviceAddressUnsupported`, `error.DescriptorIndexingUnsupported`) when the adapter is below the modern tier minimum.
 6. **Modern Vulkan only.** Older machines get WebGPU. Dynamic rendering, synchronization2, timeline semaphores, buffer device address. No `VkRenderPass` and no framebuffers.
 7. **Explicit allocators and scoped logs.** Every `init` takes a `std.mem.Allocator`. Each file logs through its own scope: `const log = std.log.scoped(.zvkpu_device);`.

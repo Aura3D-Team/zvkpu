@@ -25,15 +25,16 @@ counters: Counters,
 /// total in a thousand large blocks or ten million small ones behaves nothing alike.
 pub const size_classes = 32;
 
-/// Lock-free counters, shared with `memory.DriverAllocator`.
+/// Lock-free counters, shared with `memory.DriverAllocator`. On a 32-bit system, those that only grow start over at
+/// 4 GiB.
 pub const Counters = struct {
-    live_bytes: std.atomic.Value(u64) = .init(0),
-    peak_bytes: std.atomic.Value(u64) = .init(0),
-    allocated_bytes: std.atomic.Value(u64) = .init(0),
-    freed_bytes: std.atomic.Value(u64) = .init(0),
-    allocations: std.atomic.Value(u64) = .init(0),
-    frees: std.atomic.Value(u64) = .init(0),
-    sizes: [size_classes]std.atomic.Value(u64) = @splat(.init(0)),
+    live_bytes: std.atomic.Value(usize) = .init(0),
+    peak_bytes: std.atomic.Value(usize) = .init(0),
+    allocated_bytes: std.atomic.Value(usize) = .init(0),
+    freed_bytes: std.atomic.Value(usize) = .init(0),
+    allocations: std.atomic.Value(usize) = .init(0),
+    frees: std.atomic.Value(usize) = .init(0),
+    sizes: [size_classes]std.atomic.Value(usize) = @splat(.init(0)),
 
     /// Counts one allocation. From any thread.
     pub fn recordAllocation(self: *Counters, bytes: usize) void {

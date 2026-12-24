@@ -3,6 +3,9 @@
 //! WebGPU reports mistakes through callbacks. Here they become log lines, and `error.Rejected` from the call that made
 //! them: see `scoped`.
 //!
+//! In a browser nothing may wait. The page opens the device before `main` (`web.js`), and WebGPU says in the console what
+//! it rejects, too late for an error here: a create that failed gives an object that does nothing.
+//!
 //! The adapter must be able to present to the window, so the surface comes between the two steps:
 //!
 //! ```zig
@@ -32,12 +35,17 @@ queue: c.WGPUQueue,
 is_lost: std.atomic.Value(bool),
 /// wgpu-native keeps one error scope stack per device, so scoped calls take turns.
 serial: Serial,
+/// The last ticket, where wgpu-native does not count them: on the web.
+submitted: u64,
 io: std.Io,
+
+/// The APIs an instance may run on. A browser chooses itself.
+pub const Backends = if (core.is_web) void else c.WGPUInstanceBackend;
+pub const all_backends: Backends = if (core.is_web) {} else c.WGPUInstanceBackend_Primary;
 
 /// What `init` takes for the instance.
 pub const InstanceOptions = struct {
-    /// The APIs it may run on.
-    backends: c.WGPUInstanceBackend = c.WGPUInstanceBackend_Primary,
+    backends: Backends = all_backends,
     /// The window there will be a surface for: some drivers want its display now.
     window: ?NativeWindow = null,
 };
@@ -67,6 +75,20 @@ pub const optional_features = [_]c.WGPUFeatureName{
 
 /// Makes the instance. The caller calls `deinit`, also when `open` fails.
 pub fn init(io: std.Io, options: InstanceOptions) error{NoAdapter}!Device {
+    return .{
+        .instance = createInstance(options) orelse return error.NoAdapter,
+        .adapter = null,
+        .handle = null,
+        .queue = null,
+        .is_lost = .init(false),
+        .serial = .{},
+        .submitted = 0,
+        .io = io,
+    };
+}
+
+fn createInstance(options: InstanceOptions) c.WGPUInstance {
+    if (core.is_web) return c.wgpuCreateInstance(null);
     c.wgpuSetLogCallback(onLog, null);
     c.wgpuSetLogLevel(c.WGPULogLevel_Warn);
     const extras: c.WGPUInstanceExtras = .{
@@ -74,19 +96,22 @@ pub fn init(io: std.Io, options: InstanceOptions) error{NoAdapter}!Device {
         .backends = options.backends,
         .displayHandle = if (options.window) |window| displayOf(window) else .{},
     };
-    return .{
-        .instance = c.wgpuCreateInstance(&.{ .nextInChain = @constCast(&extras.chain) }) orelse return error.NoAdapter, // only read
-        .adapter = null,
-        .handle = null,
-        .queue = null,
-        .is_lost = .init(false),
-        .serial = .{},
-        .io = io,
-    };
+    return c.wgpuCreateInstance(&.{ .nextInChain = @constCast(&extras.chain) }); // only read
 }
 
-/// Opens a device with all that its GPU can do. Do not move `self` from here on: callbacks point to it.
+// `web.js`
+extern fn zvkpu_web_device(instance: c.WGPUInstance) c.WGPUDevice;
+extern fn zvkpu_web_is_lost() bool;
+
+/// Opens a device with all that its GPU can do. Do not move `self` from here on: callbacks point to it. On the web the
+/// page opened it already, with every feature the GPU has.
 pub fn open(self: *Device, allocator: std.mem.Allocator, options: Options) error{ OutOfMemory, NoAdapter }!void {
+    if (core.is_web) {
+        self.handle = zvkpu_web_device(self.instance) orelse return error.NoAdapter;
+        self.queue = c.wgpuDeviceGetQueue(self.handle);
+        for (options.required_features) |feature| if (!self.has(feature)) return error.NoAdapter;
+        return;
+    }
     // Both requests answer before they return.
     _ = c.wgpuInstanceRequestAdapter(self.instance, &.{
         .powerPreference = if (options.low_power)
@@ -161,6 +186,7 @@ pub fn scoped(
     comptime function: anytype,
     args: std.meta.ArgsTuple(@TypeOf(function)),
 ) core.Error!@typeInfo(@TypeOf(function)).@"fn".return_type.? {
+    if (core.is_web) return @call(.auto, function, args);
     const Result = @typeInfo(@TypeOf(function)).@"fn".return_type.?;
     const Turn = struct {
         result: Result,
@@ -189,6 +215,7 @@ fn popErrors(self: *const Device) core.Error!void {
         .userdata1 = &answer,
     });
     while (answer.pending.load(.acquire) > 0) _ = c.wgpuDevicePoll(self.handle, 0, null);
+    // `onScope` stores only values of the enum.
     return switch (@as(Answer.Failure, @fromBackingInt(@intCast(answer.failure.load(.acquire))))) {
         .none => {},
         .rejected => error.Rejected,
@@ -210,19 +237,28 @@ pub fn submit(
     defer for (commands[0..encoders.len]) |command| core.release(command);
     // Submitting a rejected command buffer ends the program.
     try finished;
-    const ticket = try self.scoped(c.wgpuQueueSubmitForIndex, .{ self.queue, encoders.len, &commands });
-    if (self.is_lost.load(.acquire)) return error.DeviceLost;
-    return ticket;
+    if (core.is_web) {
+        c.wgpuQueueSubmit(self.queue, encoders.len, &commands);
+        self.submitted += 1;
+    } else self.submitted = try self.scoped(c.wgpuQueueSubmitForIndex, .{ self.queue, encoders.len, &commands });
+    try self.checkLost();
+    return self.submitted;
+}
+
+/// Whether the driver took the device away.
+pub fn checkLost(self: *const Device) error{DeviceLost}!void {
+    if (if (core.is_web) zvkpu_web_is_lost() else self.is_lost.load(.acquire)) return error.DeviceLost;
 }
 
 fn finish(encoders: []const c.WGPUCommandEncoder, commands: []c.WGPUCommandBuffer) void {
     for (encoders, commands) |encoder, *command| command.* = c.wgpuCommandEncoderFinish(encoder, &.{});
 }
 
-/// Waits until the GPU finished the submission with this ticket.
+/// Waits until the GPU finished the submission with this ticket. On the web it does not: the browser asks for frames only
+/// as fast as they are drawn, and WebGPU keeps what the GPU still uses, so all that takes a wait elsewhere is safe.
 pub fn wait(self: *const Device, ticket: u64) error{DeviceLost}!void {
-    _ = c.wgpuDevicePoll(self.handle, 1, &ticket);
-    if (self.is_lost.load(.acquire)) return error.DeviceLost;
+    if (!core.is_web) _ = c.wgpuDevicePoll(self.handle, 1, &ticket);
+    try self.checkLost();
 }
 
 /// How far the map of one `MapRead` buffer got. The callback writes it, maybe from another thread, so keep it at one
@@ -234,14 +270,14 @@ pub const Mapping = struct {
     pub const State = enum(u8) { unmapped, pending, mapped, failed };
 };
 
-/// Waits for the GPU, then shows the first `size` bytes of the buffer. Undo it with `unmap`. Not on the web, where only
-/// `tryMap` works.
+/// Waits for the GPU, then shows the first `size` bytes of the buffer. Undo it with `unmap`.
 pub fn map(
     self: *Device,
     buffer: c.WGPUBuffer,
     size: usize,
     mapping: *Mapping,
 ) error{ DeviceLost, Rejected }![]const u8 {
+    if (core.is_web) @compileError("a page cannot wait for the GPU: use `tryMap`");
     while (true) {
         if (try self.tryMap(buffer, size, mapping)) |bytes| return bytes;
         _ = c.wgpuDevicePoll(self.handle, 1, null);
@@ -264,8 +300,8 @@ pub fn tryMap(
             .userdata1 = mapping,
         });
     }
-    _ = c.wgpuDevicePoll(self.handle, 0, null);
-    if (self.is_lost.load(.acquire)) return error.DeviceLost;
+    if (!core.is_web) _ = c.wgpuDevicePoll(self.handle, 0, null);
+    try self.checkLost();
     switch (mapping.state.load(.acquire)) {
         .unmapped, .pending => return null,
         .failed => {

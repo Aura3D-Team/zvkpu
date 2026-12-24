@@ -1,6 +1,7 @@
 //! What every file of `wgpu/` shares.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const c = @import("webgpu");
 
@@ -9,6 +10,9 @@ pub const Error = error{
     /// WebGPU refused the call. The log says why.
     Rejected,
 };
+
+/// In a browser, through emdawnwebgpu instead of wgpu-native. The page cannot stop, so nothing here waits: see `Device`.
+pub const is_web = builtin.os.tag == .emscripten;
 
 /// What webgpu.h calls undefined, for counts and for sizes.
 pub const rest = std.math.maxInt(u32);

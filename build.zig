@@ -1,5 +1,5 @@
 //! Steps: `zig build` (library checks and the demo), `run`, `test`, `test-leaks`, `test-gpu`, `bench`, `docs`, `lint`.
-//! Module for others: `zvkpu`. Function for their `build.zig`: `androidLibc`.
+//! Module for others: `zvkpu`. For their `build.zig`: `androidLibc`, `Emscripten`.
 
 const std = @import("std");
 
@@ -29,6 +29,10 @@ pub fn build(b: *std.Build) !void {
     // Named after the package: Zig refuses two packages whose options are the same file.
     options.addOption([]const u8, "zvkpu_version", @import("build.zig.zon").version);
     zvkpu.addOptions("build_options", options);
+    if (target.result.os.tag == .emscripten) {
+        // The programs below are for Vulkan.
+        return addWebgpu(b, zvkpu, try .find(b));
+    }
     try addWgpu(b, zvkpu, try androidSysroot(b, target, ndk));
 
     const programs: Programs = .{ .b = b, .zvkpu = zvkpu, .libc = try androidLibc(b, target, ndk) };
@@ -148,6 +152,60 @@ fn androidSysroot(b: *std.Build, target: std.Build.ResolvedTarget, ndk: ?[]const
         .arch_include = b.pathJoin(&.{ usr, "include", triple }),
         .lib = b.pathJoin(&.{ usr, "lib", triple, api }),
     };
+}
+
+/// The Emscripten SDK, which links pages for `wasm32-emscripten`, and brings a libc and libraries for them. Whoever links
+/// one gives `em++` the arguments `--use-port=emdawnwebgpu` and `--js-library=` with this package's lazy path `web_js`.
+pub const Emscripten = struct {
+    /// Its `upstream/emscripten`.
+    path: []const u8,
+    /// Where it keeps what it downloads and builds.
+    cache: []const u8,
+
+    /// Where `$EMSDK` says, which the SDK's own setup sets.
+    pub fn find(b: *std.Build) !Emscripten {
+        const root = b.graph.environ_map.get("EMSDK") orelse {
+            std.log.err("wasm32-emscripten needs the Emscripten SDK, and $EMSDK to say where it is", .{});
+            return error.EmscriptenMissing;
+        };
+        const path = b.pathJoin(&.{ root, "upstream", "emscripten" });
+        return .{ .path = path, .cache = b.graph.environ_map.get("EM_CACHE") orelse b.pathJoin(&.{ path, "cache" }) };
+    }
+
+    /// Runs one of its programs.
+    pub fn run(self: Emscripten, b: *std.Build, tool: []const u8, name: []const u8) *std.Build.Step.Run {
+        const step = std.Build.Step.Run.create(b, name);
+        step.addFileArg(.{ .cwd_relative = b.pathJoin(&.{ self.path, tool }) });
+        return step;
+    }
+
+    /// The headers of its libc, which every installation has.
+    pub fn libcInclude(self: Emscripten, b: *std.Build) std.Build.LazyPath {
+        return .{ .cwd_relative = b.pathJoin(&.{ self.path, "cache", "sysroot", "include" }) };
+    }
+
+    /// Gives `translation` the headers of a library Emscripten knows, in the folder `include` of its cache. It downloads
+    /// and builds the library once.
+    pub fn addPort(self: Emscripten, translation: *std.Build.Step.TranslateC, port: []const u8, include: []const u8) void {
+        const b = translation.step.owner;
+        const install = self.run(b, "embuilder", b.fmt("build {s} with Emscripten (once)", .{port}));
+        install.addArgs(&.{ "build", port });
+        translation.step.dependOn(&install.step);
+        translation.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ self.cache, include }) });
+    }
+};
+
+/// The browser's own WebGPU, through the port `emdawnwebgpu`.
+fn addWebgpu(b: *std.Build, zvkpu: *std.Build.Module, emscripten: Emscripten) void {
+    const header = b.addTranslateC(.{
+        .root_source_file = b.path("src/wgpu/webgpu.h"),
+        // It uses only fixed-width integers, pointers and size_t. Zig has headers for those on WASI, laid out the same.
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi }),
+        .optimize = zvkpu.optimize.?,
+    });
+    emscripten.addPort(header, "emdawnwebgpu", "ports/emdawnwebgpu/emdawnwebgpu_pkg/webgpu/include");
+    zvkpu.addImport("webgpu", header.createModule());
+    b.addNamedLazyPath("web_js", b.path("src/wgpu/web.js"));
 }
 
 /// Links the official static library of wgpu-native, and translates its C header.

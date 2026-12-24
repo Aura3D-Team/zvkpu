@@ -1,16 +1,16 @@
 # zvkpu
 
-A thin GPU layer in Zig: modern Vulkan with the boilerplate gone and nothing hidden, and WebGPU for the machines Vulkan cannot serve. It opens no windows, loads no assets and knows nothing of scenes. [zender](https://github.com/Aura3D-Team/zender) builds one interface over both.
+A thin GPU layer in Zig: modern Vulkan with the boilerplate gone and nothing hidden, and WebGPU for the machines Vulkan cannot serve. It opens no windows, loads no assets and knows nothing of scenes. [aura3d](https://github.com/Aura3D-Team/aura3d) puts one interface over both.
 
 - **Vulkan 1.3 and up:** instance, device, swapchain, memory, buffers with GPU pointers, images, bindless textures, graphics, compute and mesh pipelines, acceleration structures for ray queries, synchronization. Newer extensions are used where the device has them.
-- **WebGPU:** `zvkpu.wgpu`, through [wgpu-native](https://github.com/gfx-rs/wgpu-native): device, surface, mipmaps, GPU timing. The build downloads its library for the target.
+- **WebGPU:** `zvkpu.wgpu`, through [wgpu-native](https://github.com/gfx-rs/wgpu-native): device, surface, mipmaps, GPU timing. The build downloads its library for the target. On the web it is the browser's own WebGPU, through the [Emscripten](https://emscripten.org) SDK.
 - **Measuring:** GPU time per pass, CPU time per phase, memory by tag, and a JSON report with a verdict for CI.
 - **Debugging:** validation layers in debug builds, names for every object, RenderDoc captures from code.
 
-| | Linux | Windows | Android | macOS |
-|---|---|---|---|---|
-| Vulkan | yes | builds | builds | |
-| WebGPU | yes | builds | builds | not tried |
+| | Linux | Windows | Android | macOS | Web |
+|---|---|---|---|---|---|
+| Vulkan | yes | builds | builds | | |
+| WebGPU | yes | builds | builds | not tried | yes |
 
 "Builds" means that it cross-compiles in CI and has not run on such a device yet.
 
@@ -43,7 +43,7 @@ defer numbers.deinit(&heap);
 ## Use it
 
 ```sh
-zig fetch --save git+https://github.com/Aura3D-Team/zvkpu#v0.1.0
+zig fetch --save git+https://github.com/Aura3D-Team/zvkpu
 ```
 
 ```zig
@@ -56,7 +56,7 @@ For Android, give your own artifacts the NDK's libc too, which Zig does not have
 
 ## Build
 
-Needs Zig 0.17.1. No Vulkan SDK: the bindings are generated from the official registry by [vulkan-zig](https://github.com/Snektron/vulkan-zig), and `libvulkan` is opened when the program runs. A clone of this repository also needs [zlinter](https://github.com/Aura3D-Team/zlinter) in the folder next to it.
+Needs Zig 0.17.1. No Vulkan SDK: the bindings are generated from the official registry by [vulkan-zig](https://github.com/Snektron/vulkan-zig), and `libvulkan` is opened when the program runs.
 
 | Command | |
 |---|---|

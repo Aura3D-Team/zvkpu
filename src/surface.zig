@@ -33,12 +33,13 @@
 //! An app that uses only Vulkan may let the window library make the surface instead: pass the extensions of
 //! `glfwGetRequiredInstanceExtensions` or `SDL_Vulkan_GetInstanceExtensions` to the instance, and the `vk.SurfaceKHR` of
 //! `glfwCreateWindowSurface` or `SDL_Vulkan_CreateSurface` to the device and the swapchain. Handles are the better
-//! route: WebGPU takes them too, and zender works only with them.
+//! route: WebGPU takes them too.
 //!
 //! Headless: with no window at all, skip the surface. `Device.Options.surface` stays `.null` and everything renders
 //! into images (`memory.Image`) read back with `CommandBuffer.copyRegionToBuffer`. To test the swapchain without a
 //! window, `createHeadless` makes a surface that presents nowhere.
 
+const builtin = @import("builtin");
 const vk = @import("vulkan");
 const Instance = @import("Instance.zig");
 
@@ -52,6 +53,8 @@ pub const NativeWindow = union(enum) {
     android: *anyopaque,
     /// A `CAMetalLayer`.
     metal_layer: *anyopaque,
+    /// The CSS selector of a page's canvas, such as `#canvas`. For WebGPU, and only on the web.
+    canvas: if (builtin.os.tag == .emscripten) []const u8 else noreturn,
 };
 
 pub const Error = vk.InstanceWrapper.CreateWaylandSurfaceKHRError ||
@@ -70,14 +73,18 @@ pub const headless_extensions = [2][*:0]const u8{
 /// What `create` needs: for `Instance.Options.required_extensions`.
 pub fn requiredExtensions(window: NativeWindow) [2][*:0]const u8 {
     const extensions = vk.instance_extensions;
-    return .{ extensions.khr_surface.name, switch (window) {
-        .wayland => extensions.khr_wayland_surface.name,
-        .xlib => extensions.khr_xlib_surface.name,
-        .xcb => extensions.khr_xcb_surface.name,
-        .win32 => extensions.khr_win_32_surface.name,
-        .android => extensions.khr_android_surface.name,
-        .metal_layer => extensions.ext_metal_surface.name,
-    } };
+    return .{
+        extensions.khr_surface.name,
+        switch (window) {
+            .wayland => extensions.khr_wayland_surface.name,
+            .xlib => extensions.khr_xlib_surface.name,
+            .xcb => extensions.khr_xcb_surface.name,
+            .win32 => extensions.khr_win_32_surface.name,
+            .android => extensions.khr_android_surface.name,
+            .metal_layer => extensions.ext_metal_surface.name,
+            .canvas => unreachable, // the web has no Vulkan
+        },
+    };
 }
 
 /// The caller destroys it with `vkDestroySurfaceKHR`, after the swapchain and before the window.
@@ -96,6 +103,7 @@ pub fn create(instance: *const Instance, window: NativeWindow) Error!vk.SurfaceK
         }, null),
         .android => |w| vki.createAndroidSurfaceKHR(&.{ .window = @ptrCast(w) }, null),
         .metal_layer => |layer| vki.createMetalSurfaceEXT(&.{ .p_layer = @ptrCast(layer) }, null),
+        .canvas => unreachable, // the web has no Vulkan
     };
 }
 

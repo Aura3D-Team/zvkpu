@@ -39,7 +39,11 @@ pub const Error = core.Error || error{ DeviceLost, SurfaceLost };
 
 /// `device` must outlive the surface and not move. The caller calls `deinit`.
 pub fn init(device: *Device, window: NativeWindow) error{SurfaceLost}!Surface {
-    const handle = switch (window) {
+    const handle = if (core.is_web) create(device, c.WGPUEmscriptenSurfaceSourceCanvasHTMLSelector{
+        .chain = .{ .sType = c.WGPUSType_EmscriptenSurfaceSourceCanvasHTMLSelector },
+        .selector = core.text(window.canvas),
+    }) else switch (window) {
+        .canvas => unreachable, // only the web has a value for it
         .wayland => |w| create(device, c.WGPUSurfaceSourceWaylandSurface{
             .chain = .{ .sType = c.WGPUSType_SurfaceSourceWaylandSurface },
             .display = w.display,
@@ -96,7 +100,9 @@ pub fn configure(self: *Surface, options: Options) error{SurfaceFormatUnsupporte
     const offered = self.capabilities();
     defer c.wgpuSurfaceCapabilitiesFreeMembers(offered);
     self.format = for (options.formats) |format| {
-        if (contains(offered.formats, offered.formatCount, format)) break format;
+        // A browser copies every frame that is not in the format it lists first.
+        const count = if (core.is_web) 1 else offered.formatCount;
+        if (contains(offered.formats, count, storedAs(format))) break format;
     } else return error.SurfaceFormatUnsupported;
     self.options = options;
     self.is_stale = true;
@@ -124,24 +130,29 @@ pub fn acquire(self: *Surface) Error!?Frame {
             c.WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal,
             => {
                 self.is_stale = current.status == c.WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal;
-                self.frame = .{ .texture = current.texture, .view = c.wgpuTextureCreateView(current.texture, null) };
+                self.frame = .{ .texture = current.texture, .view = c.wgpuTextureCreateView(current.texture, &.{
+                    .format = self.format,
+                    .mipLevelCount = 1,
+                    .arrayLayerCount = 1,
+                }) };
                 return self.frame;
             },
-            c.WGPUSurfaceGetCurrentTextureStatus_Timeout, c.WGPUSurfaceGetCurrentTextureStatus_Occluded => return null,
+            c.WGPUSurfaceGetCurrentTextureStatus_Timeout => return null,
             else => {
+                if (!core.is_web and current.status == c.WGPUSurfaceGetCurrentTextureStatus_Occluded) return null;
                 core.release(current.texture);
                 self.is_stale = true;
             },
         }
-        if (self.device.is_lost.load(.acquire)) return error.DeviceLost;
+        try self.device.checkLost();
     }
     return error.SurfaceLost;
 }
 
-/// Shows the image, once what draws into it was submitted.
+/// Shows the image, once what draws into it was submitted. A browser does it by itself.
 pub fn present(self: *Surface) error{SurfaceLost}!void {
     defer self.dropFrame();
-    if (c.wgpuSurfacePresent(self.handle) != c.WGPUStatus_Success) return error.SurfaceLost;
+    if (!core.is_web and c.wgpuSurfacePresent(self.handle) != c.WGPUStatus_Success) return error.SurfaceLost;
 }
 
 fn dropFrame(self: *Surface) void {
@@ -163,7 +174,9 @@ fn apply(self: *Surface) core.Error!void {
     const blends = self.options.transparent and contains(offered.alphaModes, offered.alphaModeCount, premultiplied);
     try self.device.scoped(c.wgpuSurfaceConfigure, .{ self.handle, &.{
         .device = self.device.handle,
-        .format = self.format,
+        .format = storedAs(self.format),
+        .viewFormatCount = @intFromBool(core.is_web),
+        .viewFormats = &self.format,
         .usage = c.WGPUTextureUsage_RenderAttachment |
             (offered.usages & (c.WGPUTextureUsage_CopySrc | c.WGPUTextureUsage_CopyDst)),
         .width = self.options.width,
@@ -172,6 +185,15 @@ fn apply(self: *Surface) core.Error!void {
         .alphaMode = if (blends) premultiplied else c.WGPUCompositeAlphaMode_Auto,
     } });
     self.is_stale = false;
+}
+
+/// A canvas has no sRGB formats, but takes such a view of the same bytes.
+fn storedAs(format: c.WGPUTextureFormat) c.WGPUTextureFormat {
+    return if (!core.is_web) format else switch (format) {
+        c.WGPUTextureFormat_BGRA8UnormSrgb => c.WGPUTextureFormat_BGRA8Unorm,
+        c.WGPUTextureFormat_RGBA8UnormSrgb => c.WGPUTextureFormat_RGBA8Unorm,
+        else => format,
+    };
 }
 
 /// The caller frees its members.

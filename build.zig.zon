@@ -59,7 +59,7 @@
             .lazy = true,
         },
         // Checks the code for `zig build lint`: only developers of this package download it.
-        .zlinter = .{ .path = "../zlinter", .lazy = true },
+        .zlinter = .{ .url = "git+https://github.com/Aura3D-Team/zlinter?ref=main#fedf45ef1bebe4b3eddd2ebdf2abfa9cd834495118488dfc831919307870af0c", .hash = "zlinter-0.1.0-AgQwb9urAgDnP0L8W9k6ZvraK9pAfsu5lkhcJh5Yo4e3", .lazy = true },
     },
     .paths = .{
         "build.zig",

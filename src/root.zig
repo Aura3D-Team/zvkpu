@@ -1,6 +1,6 @@
 //! The public face of zvkpu. Consumers write `const zvkpu = @import("zvkpu");` and see only what is listed here.
 //!
-//! - `pub const vk = @import("vulkan");`: zender and the examples must use the same `vk` types as zvkpu.
+//! - `pub const vk = @import("vulkan");`: users must use the same `vk` types as zvkpu.
 //! - One re-export per public file, and no logic.
 //!
 //! Zig only compiles what something uses, so the `refAll` test below keeps every declaration compiling.
