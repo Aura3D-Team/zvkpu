@@ -1,5 +1,5 @@
 //! Steps: `zig build` (library checks and the demo), `run`, `test`, `test-leaks`, `test-gpu`, `bench`, `docs`, `lint`.
-//! Module for others: `zvkpu`. For their `build.zig`: `androidLibc`, `Emscripten`.
+//! Module for others: `zvkpu`. For their `build.zig`: `androidLibc`, `canLink`, `Emscripten`.
 
 const std = @import("std");
 
@@ -36,11 +36,20 @@ pub fn build(b: *std.Build) !void {
     try addWgpu(b, zvkpu, try androidSysroot(b, target, ndk));
 
     const programs: Programs = .{ .b = b, .zvkpu = zvkpu, .libc = try androidLibc(b, target, ndk) };
+    if (!canLink(b, target)) {
+        for ([_]*std.Build.Module{ zvkpu, programs.module("tests/gpu.zig") }) |root|
+            b.getInstallStep().dependOn(&b.addTest(.{ .root_module = root, .emit_object = true }).step);
+        return;
+    }
     const demo = programs.executable("zvkpu", "src/main.zig");
     b.installArtifact(demo);
     programs.step("run", "List the GPUs and check a compute shader", demo);
-    programs.step("test", "Run the tests that need no GPU", programs.tests(zvkpu, null));
-    programs.step("test-gpu", "Run the tests that need a Vulkan driver: lavapipe is enough", programs.tests(programs.module("tests/gpu.zig"), null));
+    const unit_tests = programs.tests(zvkpu, null);
+    const gpu_tests = programs.tests(programs.module("tests/gpu.zig"), null);
+    // So that cross-compiling checks all the code.
+    for ([_]*std.Build.Step.Compile{ unit_tests, gpu_tests }) |tests| b.getInstallStep().dependOn(&tests.step);
+    programs.step("test", "Run the tests that need no GPU", unit_tests);
+    programs.step("test-gpu", "Run the tests that need a Vulkan driver: lavapipe is enough", gpu_tests);
     programs.step("bench", "Draw frames without a window and report their times (--report FILE for JSON)", programs.executable("zvkpu-bench", "bench/frames.zig"));
 
     const docs = b.addInstallDirectory(.{
@@ -98,6 +107,12 @@ const Programs = struct {
         self.b.step(name, description).dependOn(&run.step);
     }
 };
+
+/// Whether a program for `target` can be linked on this machine. For macOS only on a Mac, which has Apple's frameworks:
+/// elsewhere compile to objects, as a check.
+pub fn canLink(b: *std.Build, target: std.Build.ResolvedTarget) bool {
+    return target.result.os.tag != .macos or b.graph.host.result.os.tag == .macos;
+}
 
 /// The libc of the Android NDK at `ndk`, as a libc file for `Compile.setLibCFile`. Null when `target` is not Android.
 /// Every executable or library that imports zvkpu for Android needs it, so apps call this from their own `build.zig`:
@@ -213,6 +228,16 @@ fn addWgpu(b: *std.Build, zvkpu: *std.Build.Module, android: ?AndroidSysroot) !v
     const target = zvkpu.resolved_target.?;
     const os = target.result.os.tag;
     const is_msvc = target.result.abi == .msvc;
+    // zvkpu does not compile without its header.
+    const has_release = switch (os) {
+        .linux => android != null or target.result.abi.isGnu(),
+        .windows => is_msvc or target.result.cpu.arch == .x86_64,
+        .macos => true,
+        else => false,
+    };
+    if (!has_release) std.process.fatal("wgpu-native has no library for {t}-{t}-{t}: see the list in build.zig.zon", .{
+        target.result.cpu.arch, os, target.result.abi,
+    });
     // Android is Linux to Zig, with its own wgpu-native release.
     const release = try b.dependencyLazy(b.fmt("wgpu_{s}_{t}{s}", .{
         if (android != null) "android" else @tagName(os),
@@ -237,7 +262,7 @@ fn addWgpu(b: *std.Build, zvkpu: *std.Build.Module, android: ?AndroidSysroot) !v
     // What the Rust library calls: an unwinder, and the system.
     if (!is_msvc) zvkpu.link_libcpp = true;
     switch (os) {
-        .macos => for ([_][]const u8{ "Metal", "QuartzCore", "Foundation", "CoreFoundation" }) |name|
+        .macos => if (canLink(b, target)) for ([_][]const u8{ "Metal", "QuartzCore", "Foundation", "CoreFoundation" }) |name|
             zvkpu.linkFramework(name, .{}),
         .windows => for ([_][]const u8{
             "ws2_32", "userenv", "ntdll", "d3dcompiler_47", "opengl32", "ole32", "oleaut32", "propsys",

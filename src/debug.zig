@@ -104,7 +104,7 @@ pub const RenderDoc = struct {
     /// The API of a RenderDoc already in the process, or null. Never loads RenderDoc itself: started without it, the
     /// app runs as usual.
     pub fn load() ?RenderDoc {
-        const get_api: GetApi = @ptrCast(findLoaded() orelse return null);
+        const get_api: GetApi = @ptrCast(@alignCast(findLoaded() orelse return null));
         var api: ?*const Api = null;
         if (get_api(version_1_1_2, &api) != 1) return null;
         return .{ .api = api orelse return null };

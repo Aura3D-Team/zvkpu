@@ -7,9 +7,11 @@ on:
 
 jobs:
   zig:
-    # The standard, unit tests, Windows and Android builds, the GPU tests on lavapipe, and the benchmark report.
+    # The standard, the tests on Linux and Windows, the macOS build, the Android build, the GPU tests on lavapipe,
+    # and the benchmark report. aura3d builds the web version.
     uses: Aura3D-Team/aura3d/.github/workflows/zig.yml@main
     with:
+      targets: x86_64-windows-gnu aarch64-macos aarch64-linux-android
       gpu-tests: true
       bench: true
     secrets: inherit

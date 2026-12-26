@@ -9,10 +9,10 @@ A thin GPU layer in Zig: modern Vulkan with the boilerplate gone and nothing hid
 
 | | Linux | Windows | Android | macOS | Web |
 |---|---|---|---|---|---|
-| Vulkan | yes | builds | builds | | |
-| WebGPU | yes | builds | builds | not tried | yes |
+| Vulkan | yes | emulated | builds | | |
+| WebGPU | yes | emulated | emulated | builds | yes |
 
-"Builds" means that it cross-compiles in CI and has not run on such a device yet.
+"Emulated": the tests pass under Wine and on the Android emulator, not yet on a real device. "Builds": the code compiles, and has not drawn yet. On Linux x86_64 and ARM with glibc, on Windows x86_64 (on ARM only with the MSVC ABI), and on both kinds of Mac.
 
 ## Example
 
@@ -68,6 +68,7 @@ Needs Zig 0.17.1. No Vulkan SDK: the bindings are generated from the official re
 | `zig build docs` | API documentation, in `zig-out/docs` |
 | `zig build lint` | check the code against the standard. `-- --fix` formats it |
 | `-Dtarget=x86_64-windows-gnu` | cross-compiles |
+| `-Dtarget=aarch64-macos` | checks the code. Programs link only on a Mac, which has Apple's frameworks |
 | `-Dtarget=aarch64-linux-android -Dandroid_ndk=<path>` | needs the NDK, also found through `ANDROID_NDK_HOME` |
 
 ## More
