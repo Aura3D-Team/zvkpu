@@ -404,9 +404,11 @@ fn build(self: *Swapchain) Error!void {
 
     const handle = try created;
     errdefer self.device.destroySwapchainKHR(handle, null);
+    // Before `current` changes: a handle in it is destroyed again by `deinit`.
+    const images = try self.createImages(handle, format.format);
     self.current = .{
         .handle = handle,
-        .images = try self.createImages(handle, format.format),
+        .images = images,
         .first_present = self.last_present + 1,
         .can_wait = support.can_wait,
     };
