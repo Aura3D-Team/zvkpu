@@ -22,9 +22,7 @@ const log = std.log.scoped(.zvkpu_memory);
 /// The smallest piece of a buffer block. It also satisfies every offset alignment Vulkan has for buffers.
 const min_buffer_unit = 256;
 const min_image_unit = 4096;
-/// The first block of a class has room for this many slots, and at least `min_first_block` bytes. Each next block
-/// is twice as large, up to `Options.block_size`.
-const first_block_slots = 16;
+/// The first block of a class, unless one slot is larger. Each next block is twice as large, up to `Options.block_size`.
 const min_first_block = 1024 * 1024;
 /// More classes than an app has sizes, memory types and alignments together.
 const class_bits = 10;
@@ -397,9 +395,10 @@ fn takeSlot(self: *Heap, class: *Class, limit: vk.DeviceSize, respect_budget: bo
             continue;
         }
 
-        const first = @max(class.slot_size * first_block_slots, min_first_block);
+        // Most large sizes, such as a render target's, are asked for once: no room for more of them yet.
+        const first = @max(class.slot_size, min_first_block);
         const target = @min(limit, first << @intCast(@min(count, 16)));
-        const slots = @min(@max(2, target / class.slot_size), 1 << slot_bits);
+        const slots = @min(target / class.slot_size, 1 << slot_bits);
         const size = slots * class.slot_size;
         const block = try self.createBlock(class.memory_type, class.contents, size, .null, respect_budget);
         block.class = class;
