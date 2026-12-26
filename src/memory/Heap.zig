@@ -142,8 +142,8 @@ pub const Error = std.mem.Allocator.Error ||
     vk.DeviceWrapper.MapMemoryError;
 
 /// Takes no GPU memory yet. `device` must outlive the heap, and neither may move. Any thread may use the heap, so
-/// `allocator` must be thread-safe. Nothing waits, so the heap needs no `std.Io`.
-pub fn init(allocator: std.mem.Allocator, _: std.Io, device: *const Device, options: Options) Heap {
+/// `allocator` must be thread-safe.
+pub fn init(allocator: std.mem.Allocator, device: *const Device, options: Options) Heap {
     const has_rays = device.capabilities.acceleration_structure;
     var self: Heap = .{
         .device = device,

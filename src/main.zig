@@ -42,7 +42,7 @@ pub fn main(init: std.process.Init) !void {
 fn computeSquares(gpa: std.mem.Allocator, io: std.Io, device: *const zvkpu.Device) !void {
     var queue: zvkpu.Queue = try .init(io, device, device.queues.graphics);
     defer queue.deinit();
-    var heap: zvkpu.memory.Heap = .init(gpa, io, device, .{});
+    var heap: zvkpu.memory.Heap = .init(gpa, device, .{});
     defer heap.deinit();
     var pool: zvkpu.CommandPool = try .init(gpa, device, queue.family);
     defer pool.deinit();

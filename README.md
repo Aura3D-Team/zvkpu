@@ -31,7 +31,7 @@ defer device.deinit();
 
 var queue: zvkpu.Queue = try .init(io, &device, device.queues.graphics);
 defer queue.deinit();
-var heap: zvkpu.memory.Heap = .init(gpa, io, &device, .{});
+var heap: zvkpu.memory.Heap = .init(gpa, &device, .{});
 defer heap.deinit();
 var numbers: zvkpu.memory.Buffer = try .init(&heap, .{ .size = 4096 });
 defer numbers.deinit(&heap);

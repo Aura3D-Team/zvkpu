@@ -153,7 +153,7 @@ test "bindless tables hand out and reuse indices" {
     try context.init();
     defer context.deinit();
 
-    var heap: zvkpu.memory.Heap = .init(testing.allocator, testing.io, &context.device, .{});
+    var heap: zvkpu.memory.Heap = .init(testing.allocator, &context.device, .{});
     defer heap.deinit();
     var image: zvkpu.memory.Image = try .init(&heap, .{
         .format = .r8g8b8a8_unorm,
@@ -195,7 +195,7 @@ test "a buffer filled and copied on the GPU reads back" {
     try context.init();
     defer context.deinit();
 
-    var heap: zvkpu.memory.Heap = .init(testing.allocator, testing.io, &context.device, .{});
+    var heap: zvkpu.memory.Heap = .init(testing.allocator, &context.device, .{});
     defer heap.deinit();
     var source: zvkpu.memory.Buffer = try .init(&heap, .{ .size = 256 });
     defer source.deinit(&heap);
@@ -226,7 +226,7 @@ test "a bottom level acceleration structure builds" {
     defer context.deinit();
     if (!context.device.capabilities.acceleration_structure) return error.SkipZigTest;
 
-    var heap: zvkpu.memory.Heap = .init(testing.allocator, testing.io, &context.device, .{});
+    var heap: zvkpu.memory.Heap = .init(testing.allocator, &context.device, .{});
     defer heap.deinit();
     var mesh: zvkpu.memory.Buffer = try .init(&heap, .{ .size = 256, .kind = .upload });
     defer mesh.deinit(&heap);

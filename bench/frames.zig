@@ -76,7 +76,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer device.deinit();
     var queue: zvkpu.Queue = try .init(io, &device, device.queues.graphics);
     defer queue.deinit();
-    var heap: zvkpu.memory.Heap = .init(gpa, io, &device, .{});
+    var heap: zvkpu.memory.Heap = .init(gpa, &device, .{});
     defer heap.deinit();
     var swapchain: zvkpu.Swapchain = try .init(gpa, &device, &queue, surface, .{
         .extent = .{ .width = args.width, .height = args.height },
