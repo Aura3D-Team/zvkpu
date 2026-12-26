@@ -316,9 +316,14 @@ fn allocateFrom(self: *Heap, memory_type: u32, request: Request, respect_budget:
         const slot_size = @as(vk.DeviceSize, binSize(bin)) * request.unit;
         if (slot_size <= limit / 2) {
             const class = try self.classFor(memory_type, request, bin, slot_size);
-            if (try self.takeSlot(class, limit, respect_budget)) |taken| {
+            const taken = self.takeSlot(class, limit, respect_budget) catch |err| switch (err) {
+                // There is no room for another block of many slots, but maybe for this one alone.
+                error.OutOfDeviceMemory => null,
+                else => return err,
+            };
+            if (taken) |slot| {
                 _ = self.used.fetchAdd(slot_size, .monotonic);
-                return .{ .block = taken.block, .offset = taken.offset, .size = request.size, .slot = taken.slot };
+                return .{ .block = slot.block, .offset = slot.offset, .size = request.size, .slot = slot.slot };
             }
         }
     }
