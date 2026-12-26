@@ -23,9 +23,6 @@ layouts: sync.Layouts,
 buffers: std.ArrayList(vk.CommandBuffer),
 /// How many of `buffers` were handed out since the last reset.
 used: usize,
-/// The same for secondary command buffers.
-secondaries: std.ArrayList(vk.CommandBuffer),
-used_secondaries: usize,
 allocator: std.mem.Allocator,
 
 pub const Error = std.mem.Allocator.Error ||
@@ -48,8 +45,6 @@ pub fn init(
         .layouts = .of(device.capabilities),
         .buffers = .empty,
         .used = 0,
-        .secondaries = .empty,
-        .used_secondaries = 0,
         .allocator = allocator,
     };
 }
@@ -58,29 +53,24 @@ pub fn init(
 pub fn deinit(self: *CommandPool) void {
     self.device.destroyCommandPool(self.handle, null);
     self.buffers.deinit(self.allocator);
-    self.secondaries.deinit(self.allocator);
     self.* = undefined;
 }
 
-/// A primary command buffer, begun for one submission. Record into it, `end` it, and submit it before the next reset.
+/// A command buffer, begun for one submission. Record into it, `end` it, and submit it before the next reset.
 pub fn begin(self: *CommandPool) Error!CommandBuffer {
-    const handle = try self.take(.primary, &self.buffers, self.used);
+    if (self.used == self.buffers.items.len) {
+        try self.buffers.ensureUnusedCapacity(self.allocator, 1);
+        var made: vk.CommandBuffer = undefined;
+        try self.device.allocateCommandBuffers(&.{
+            .command_pool = self.handle,
+            .level = .primary,
+            .command_buffer_count = 1,
+        }, @ptrCast(&made));
+        self.buffers.appendAssumeCapacity(made);
+    }
+    const handle = self.buffers.items[self.used];
     try self.device.beginCommandBuffer(handle, &.{ .flags = .{ .one_time_submit = true } });
     self.used += 1;
-    return .{ .cmd = .init(handle, self.device.wrapper), .layouts = self.layouts };
-}
-
-/// A secondary command buffer, begun for a part of one pass. `end` it, and give it to `CommandBuffer.execute` inside a
-/// pass that matches `inheritance`. It starts with nothing bound and no dynamic state. `reset` waits for the submission
-/// of the primary that executed it.
-pub fn beginSecondary(self: *CommandPool, inheritance: CommandBuffer.Inheritance) Error!CommandBuffer {
-    const handle = try self.take(.secondary, &self.secondaries, self.used_secondaries);
-    const pass = inheritance.info();
-    try self.device.beginCommandBuffer(handle, &.{
-        .flags = .{ .one_time_submit = true, .render_pass_continue = true },
-        .p_inheritance_info = &.{ .p_next = &pass, .subpass = 0, .occlusion_query_enable = .false },
-    });
-    self.used_secondaries += 1;
     return .{ .cmd = .init(handle, self.device.wrapper), .layouts = self.layouts };
 }
 
@@ -90,25 +80,4 @@ pub fn reset(self: *CommandPool, queue: *Queue, value: u64) ResetError!void {
     try queue.wait(value);
     try self.device.resetCommandPool(self.handle, .{});
     self.used = 0;
-    self.used_secondaries = 0;
-}
-
-/// The buffer at `index`, allocated first when the list ends there.
-fn take(
-    self: *CommandPool,
-    level: vk.CommandBufferLevel,
-    list: *std.ArrayList(vk.CommandBuffer),
-    index: usize,
-) Error!vk.CommandBuffer {
-    if (index == list.items.len) {
-        try list.ensureUnusedCapacity(self.allocator, 1);
-        var handle: vk.CommandBuffer = undefined;
-        try self.device.allocateCommandBuffers(&.{
-            .command_pool = self.handle,
-            .level = level,
-            .command_buffer_count = 1,
-        }, @ptrCast(&handle));
-        list.appendAssumeCapacity(handle);
-    }
-    return list.items[index];
 }

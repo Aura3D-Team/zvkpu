@@ -1,10 +1,6 @@
 //! Recording helpers for what plain Vulkan makes long-winded: passes, and commands that take a `Buffer` or an `Image`.
 //! Everything else goes through the public `cmd`: `cb.cmd.draw(3, 1, 0, 0)`,
 //! `sync.barrier(cb.cmd, .compute, .indirect)`.
-//!
-//! A large pass can be recorded by several threads, each into a secondary buffer from its own `CommandPool`:
-//! `beginSecondary` on each worker, then `beginRendering(.{ ..., .contents = .secondary })`, `execute(&parts)` and
-//! `endRendering()` on the main thread.
 
 const CommandBuffer = @This();
 
@@ -16,8 +12,6 @@ const Image = @import("memory/Image.zig");
 
 /// The most color targets of one pass.
 pub const max_colors = 8;
-/// The most one `vkCmdExecuteCommands` gets. Longer lists are split.
-const max_secondaries = 32;
 
 cmd: vk.CommandBufferProxy,
 /// The device's choice, from `CommandPool`.
@@ -54,50 +48,6 @@ pub const Pass = struct {
     layers: u32 = 1,
     /// One bit per view, for multiview rendering.
     view_mask: u32 = 0,
-    contents: Contents = .direct,
-};
-
-/// Where the draws of a pass are recorded.
-pub const Contents = enum {
-    /// In the command buffer that began it.
-    direct,
-    /// In secondary command buffers only.
-    secondary,
-    /// In both. Needs `Capabilities.maintenance7`.
-    mixed,
-
-    fn flags(contents: Contents) vk.RenderingFlags {
-        return switch (contents) {
-            .direct => .{},
-            .secondary => .{ .contents_secondary_command_buffers = true },
-            .mixed => .{ .contents_secondary_command_buffers = true, .contents_inline_khr = true },
-        };
-    }
-};
-
-/// What a secondary command buffer must know about the pass it will run in: the same formats, samples, views and
-/// contents.
-pub const Inheritance = struct {
-    colors: []const vk.Format = &.{},
-    depth_format: vk.Format = .undefined,
-    stencil_format: vk.Format = .undefined,
-    samples: vk.SampleCountFlags = .{ .@"1" = true },
-    view_mask: u32 = 0,
-    contents: Contents = .secondary,
-
-    /// For `CommandPool.beginSecondary`. Points into `self`.
-    pub fn info(self: *const Inheritance) vk.CommandBufferInheritanceRenderingInfo {
-        std.debug.assert(self.contents != .direct and self.colors.len <= max_colors);
-        return .{
-            .flags = self.contents.flags(),
-            .view_mask = self.view_mask,
-            .color_attachment_count = @intCast(self.colors.len),
-            .p_color_attachment_formats = self.colors.ptr,
-            .depth_attachment_format = self.depth_format,
-            .stencil_attachment_format = self.stencil_format,
-            .rasterization_samples = self.samples,
-        };
-    }
 };
 
 /// A box of texels in one mip level.
@@ -142,7 +92,6 @@ pub fn beginRendering(self: CommandBuffer, pass: Pass) void {
         undefined;
 
     self.cmd.beginRendering(&.{
-        .flags = pass.contents.flags(),
         .render_area = .{ .offset = .{ .x = 0, .y = 0 }, .extent = pass.extent },
         .layer_count = pass.layers,
         .view_mask = pass.view_mask,
@@ -151,18 +100,6 @@ pub fn beginRendering(self: CommandBuffer, pass: Pass) void {
         .p_depth_attachment = if (pass.depth != null) &depth else null,
         .p_stencil_attachment = if (pass.stencil != null) &stencil else null,
     });
-}
-
-/// Runs secondary command buffers, in order. Afterwards nothing is bound and no dynamic state is set.
-pub fn execute(self: CommandBuffer, secondaries: []const CommandBuffer) void {
-    var handles: [max_secondaries]vk.CommandBuffer = undefined;
-    var rest = secondaries;
-    while (rest.len > 0) {
-        const count = @min(rest.len, max_secondaries);
-        for (rest[0..count], handles[0..count]) |secondary, *handle| handle.* = secondary.cmd.handle;
-        self.cmd.executeCommands(handles[0..count]);
-        rest = rest[count..];
-    }
 }
 
 /// Ends the pass that `beginRendering` began: stores and resolves its attachments.

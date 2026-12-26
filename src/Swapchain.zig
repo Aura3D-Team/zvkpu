@@ -12,8 +12,7 @@
 //! Every binary semaphore belongs to one image of one swapchain, so the app keeps none of its own.
 //!
 //! With VK_KHR_swapchain_maintenance1 present fences, resizing never waits for the GPU. Without them (many phones),
-//! replacing a swapchain waits for the queue once. `waitShown` blocks until an earlier frame is on screen, for low
-//! latency.
+//! replacing a swapchain waits for the queue once.
 
 const Swapchain = @This();
 
@@ -50,10 +49,6 @@ stale: bool,
 held: ?u32,
 /// Whether presents signal a fence. Without them, a replaced swapchain is freed after waiting for the queue.
 has_fences: bool,
-/// Whether the device can wait for presents. The surface has its own say: see `Generation.can_wait`.
-can_wait: bool,
-/// The number of the latest present. The first is 1.
-last_present: u64,
 device: vk.DeviceProxy,
 instance: vk.InstanceProxy,
 physical_device: vk.PhysicalDevice,
@@ -82,12 +77,8 @@ pub const Options = struct {
 pub const Generation = struct {
     handle: vk.SwapchainKHR,
     images: []Image,
-    /// The number of its first present.
-    first_present: u64,
-    /// Whether `waitShown` can wait for its presents.
-    can_wait: bool,
 
-    const empty: Generation = .{ .handle = .null, .images = &.{}, .first_present = 0, .can_wait = false };
+    const empty: Generation = .{ .handle = .null, .images = &.{} };
 };
 
 /// One image of the window, and what tells when it is free again.
@@ -139,8 +130,7 @@ pub const Error = error{
     vk.DeviceWrapper.GetFenceStatusError ||
     vk.DeviceWrapper.AcquireNextImage2KHRError ||
     vk.DeviceWrapper.QueuePresentKHRError ||
-    vk.DeviceWrapper.QueueWaitIdleError ||
-    vk.DeviceWrapper.WaitForPresent2KHRError;
+    vk.DeviceWrapper.QueueWaitIdleError;
 
 /// Builds the swapchain, unless the window has no size yet. `queue` presents and must be able to reach `surface`:
 /// `device.queues.graphics` can, when the device was created with this surface. The device, the queue and the surface
@@ -168,8 +158,6 @@ pub fn init(
         .stale = true,
         .held = null,
         .has_fences = device.capabilities.swapchain_maintenance1,
-        .can_wait = device.capabilities.present_wait2,
-        .last_present = 0,
         .device = vkd,
         .instance = device.instance,
         .physical_device = device.physical_device,
@@ -234,15 +222,9 @@ pub fn present(self: *Swapchain, frame: Frame) Error!void {
         image.is_queued = false;
     }
 
-    const number = self.last_present + 1;
-    var next: ?*const anyopaque = null;
     const fence: vk.SwapchainPresentFenceInfoKHR = .{ .swapchain_count = 1, .p_fences = @ptrCast(&image.presented) };
-    if (self.has_fences) next = &fence;
-    const id: vk.PresentId2KHR = .{ .p_next = next, .swapchain_count = 1, .p_present_ids = @ptrCast(&number) };
-    if (self.current.can_wait) next = &id;
-
     const result = self.queue.present(&.{
-        .p_next = next,
+        .p_next = if (self.has_fences) &fence else null,
         .wait_semaphore_count = 1,
         .p_wait_semaphores = @ptrCast(&image.rendered),
         .swapchain_count = 1,
@@ -252,7 +234,6 @@ pub fn present(self: *Swapchain, frame: Frame) Error!void {
         // Both refuse the image but still queue the present, so its fence still signals.
         error.OutOfDateKHR, error.SurfaceLostKHR => {
             image.is_queued = self.has_fences;
-            self.last_present = number;
             self.stale = true;
             return if (err == error.OutOfDateKHR) {} else err;
         },
@@ -265,25 +246,7 @@ pub fn present(self: *Swapchain, frame: Frame) Error!void {
         },
     };
     image.is_queued = self.has_fences;
-    self.last_present = number;
     if (result == .suboptimal_khr) try self.checkSurface();
-}
-
-/// Waits until present `number`, such as `last_present`, is on screen, or `timeout_ns` passed: then it returns false.
-/// Waiting for `last_present` at the start of a frame, before reading the input, keeps at most one frame queued. True
-/// at once where the system cannot tell, and for a swapchain that was replaced since.
-pub fn waitShown(self: *const Swapchain, number: u64, timeout_ns: u64) Error!bool {
-    std.debug.assert(number <= self.last_present);
-    if (!self.current.can_wait or number < self.current.first_present) return true;
-    const result = self.device.waitForPresent2KHR(self.current.handle, &.{
-        .present_id = number,
-        .timeout = timeout_ns,
-    }) catch |err| switch (err) {
-        // Never to be shown. The next `acquire` deals with the cause.
-        error.OutOfDateKHR => return true,
-        else => return err,
-    };
-    return result != .timeout;
 }
 
 /// The window's new size in pixels. Cheap, and free when the size did not change: call it on every window event, or
@@ -346,10 +309,9 @@ fn build(self: *Swapchain) Error!void {
         self.refused_mode = self.options.present_mode;
     }
 
-    const support = try self.querySupport(mode);
-    const capabilities = &support.capabilities;
+    const capabilities = try self.queryCapabilities(mode);
 
-    const extent = chooseExtent(capabilities, self.options.extent);
+    const extent = chooseExtent(&capabilities, self.options.extent);
     if (extent.width == 0 or extent.height == 0) return;
 
     var formats: [64]vk.SurfaceFormatKHR = undefined;
@@ -379,7 +341,6 @@ fn build(self: *Swapchain) Error!void {
     try self.retired.ensureUnusedCapacity(self.allocator, 1);
     const old = self.current;
     const created = self.device.createSwapchainKHR(&.{
-        .flags = .{ .present_id_2_khr = support.can_wait, .present_wait_2_khr = support.can_wait },
         .surface = self.surface,
         .min_image_count = count,
         .image_format = format.format,
@@ -409,8 +370,6 @@ fn build(self: *Swapchain) Error!void {
     self.current = .{
         .handle = handle,
         .images = images,
-        .first_present = self.last_present + 1,
-        .can_wait = support.can_wait,
     };
 
     self.format = format;
@@ -423,32 +382,20 @@ fn build(self: *Swapchain) Error!void {
     });
 }
 
-const Support = struct { capabilities: vk.SurfaceCapabilitiesKHR, can_wait: bool };
-
 /// What the surface can do in `mode`: each mode may need a different number of images.
-fn querySupport(self: *const Swapchain, mode: vk.PresentModeKHR) Error!Support {
+fn queryCapabilities(self: *const Swapchain, mode: vk.PresentModeKHR) Error!vk.SurfaceCapabilitiesKHR {
     // Without present fences the instance may lack the newer query too.
-    if (!self.has_fences) return .{
-        .capabilities = try self.instance.getPhysicalDeviceSurfaceCapabilitiesKHR(self.physical_device, self.surface),
-        .can_wait = false,
-    };
+    if (!self.has_fences)
+        return self.instance.getPhysicalDeviceSurfaceCapabilitiesKHR(self.physical_device, self.surface);
 
-    var id: vk.SurfaceCapabilitiesPresentId2KHR = .{ .present_id_2_supported = .false };
-    var wait: vk.SurfaceCapabilitiesPresentWait2KHR = .{ .p_next = &id, .present_wait_2_supported = .false };
-    var result: vk.SurfaceCapabilities2KHR = .{
-        .p_next = if (self.can_wait) &wait else null,
-        .surface_capabilities = undefined,
-    };
+    var result: vk.SurfaceCapabilities2KHR = .{ .surface_capabilities = undefined };
     var mode_info: vk.SurfacePresentModeKHR = .{ .present_mode = mode };
     try self.instance.getPhysicalDeviceSurfaceCapabilities2KHR(
         self.physical_device,
         &.{ .p_next = &mode_info, .surface = self.surface },
         &result,
     );
-    return .{
-        .capabilities = result.surface_capabilities,
-        .can_wait = id.present_id_2_supported == .true and wait.present_wait_2_supported == .true,
-    };
+    return result.surface_capabilities;
 }
 
 /// Suboptimal is permanent on some surfaces, such as Android's with the identity transform. Building again only when

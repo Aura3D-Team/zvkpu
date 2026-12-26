@@ -46,9 +46,8 @@ Vulkan 1.4 is the current version, and Khronos has said there is no 1.5 in 2026.
 | Per-draw data | one push constant: the root pointer | `vkCmdPushDataEXT`, with the descriptor heap |
 | Shader objects | `VkShaderModule` | 1.4 / maintenance5: pass SPIR-V directly |
 | Draws | indirect count | `VK_EXT_mesh_shader`, `VK_EXT_device_generated_commands` |
-| Presenting | `VK_KHR_swapchain`, semaphores per image | `VK_KHR_swapchain_maintenance1`: resizing without waiting. `VK_KHR_present_wait2`: `Swapchain.waitShown` for low latency |
-| Uploads | upload buffer + copy | host image copy (`Image.writeFromCpu`) |
-| Threads in one pass | secondary command buffers (`CommandPool.beginSecondary`) | `VK_KHR_maintenance7`: inline draws in the same pass |
+| Presenting | `VK_KHR_swapchain`, semaphores per image | `VK_KHR_swapchain_maintenance1`: resizing without waiting |
+| Uploads | upload buffer + copy | |
 | Rays | | `VK_KHR_ray_query` |
 
 Two things to expect soon: `VK_KHR_descriptor_heap` and `VK_KHR_shader_object`. Khronos announced both as in progress at SIGGRAPH 2026, and neither is in the pinned registry. Avoid `VK_EXT_descriptor_buffer`: the registry marks it as deprecated by `VK_EXT_descriptor_heap`.
@@ -200,5 +199,4 @@ Mistakes that are easy to make again, and where the code guards against each.
 4. **Out of memory is an error value,** not a crash (`memory/`).
 5. **Do not wait for the GPU to write a buffer.** Record the copy in the next batch with barriers; only readback waits (`Queue.zig`, `memory/Buffer.zig`).
 6. **Measure memory placement.** For streamed data, system RAM wrote 3.3x faster on the CPU but made the frame 24% slower than BAR memory (`memory/Heap.zig`).
-7. **Secondary command buffers:** suspend/resume must be declared when a pass begins; VK_KHR_maintenance7's mixed contents let a pass record inline and still execute workers' buffers (`CommandPool.zig`).
-8. **Count validation errors in tests** and fail on any (`debug.zig`).
+7. **Count validation errors in tests** and fail on any (`debug.zig`).

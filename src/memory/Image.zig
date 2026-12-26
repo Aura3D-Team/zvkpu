@@ -3,8 +3,7 @@
 //! - Layouts are not tracked. A transition names the use before and after, as in
 //!   `image.barrier(.sampled, .color_attachment)`, and `sync.ImageUse` holds the one table of layouts.
 //! - With the descriptor heap, sampling needs no `VkImageView`. Attachments still do.
-//! - Uploads: `vkCmdCopyBufferToImage2` from an upload buffer, or with `host_image_copy` the CPU writes the image
-//!   directly.
+//! - Uploads: `CommandBuffer.copyBufferToImage` from an upload buffer.
 //!
 //! Watch out
 //! - Check the format with `vkGetPhysicalDeviceFormatProperties2` before using it for storage or blending.
@@ -58,8 +57,6 @@ pub const Error = error{ImageUnsupported} ||
     vk.DeviceWrapper.BindImageMemoryError ||
     vk.DeviceWrapper.CreateImageViewError ||
     vk.InstanceWrapper.GetPhysicalDeviceImageFormatProperties2Error;
-
-pub const WriteError = vk.DeviceWrapper.TransitionImageLayoutError || vk.DeviceWrapper.CopyMemoryToImageError;
 
 /// The contents and the layout are undefined. The caller calls `deinit` with the same heap.
 pub fn init(heap: *Heap, options: Options) Error!Image {
@@ -175,60 +172,6 @@ pub fn createView(
     }, null);
 }
 
-/// Fills mip levels straight from CPU memory: no upload buffer, no command buffer, any thread. `levels` has the tightly
-/// packed texels of each level, level 0 first, every layer of it. The image must be new, or the GPU done with it.
-/// Afterwards it is ready for `sync.ImageUse.sampled`. Needs the usage `host_transfer` and `canWriteFromCpu`.
-pub fn writeFromCpu(self: *const Image, device: *const Device, levels: []const []const u8) WriteError!void {
-    const vkd = device.proxy();
-    try vkd.transitionImageLayout(&.{self.cpuTransition(.undefined, .general)});
-    for (levels, 0..) |texels, mip| {
-        const region: vk.MemoryToImageCopy = .{
-            .p_host_pointer = texels.ptr,
-            .memory_row_length = 0,
-            .memory_image_height = 0,
-            .image_subresource = .{
-                .aspect_mask = self.range().aspect_mask,
-                .mip_level = @intCast(mip),
-                .base_array_layer = 0,
-                .layer_count = self.layers,
-            },
-            .image_offset = .{ .x = 0, .y = 0, .z = 0 },
-            .image_extent = self.mipExtent(@intCast(mip)),
-        };
-        try vkd.copyMemoryToImage(&.{
-            .dst_image = self.handle,
-            .dst_image_layout = .general,
-            .region_count = 1,
-            .p_regions = @ptrCast(&region),
-        });
-    }
-    // With unified layouts the image is already where shaders read it.
-    const sampled = sync.ImageUse.sampled.layout(.of(device.capabilities));
-    if (sampled != .general) try vkd.transitionImageLayout(&.{self.cpuTransition(.general, sampled)});
-}
-
-/// Whether `writeFromCpu` works for images of `format`. Otherwise use an upload buffer.
-pub fn canWriteFromCpu(device: *const Device, format: vk.Format) bool {
-    if (!device.capabilities.host_image_copy or !formatFeatures(device, format).host_image_transfer) return false;
-
-    // The layout to end in must be one the CPU may transition to.
-    var layouts: [64]vk.ImageLayout = undefined;
-    var ignored: [64]vk.ImageLayout = undefined;
-    var copy = std.mem.zeroInit(vk.PhysicalDeviceHostImageCopyProperties, .{
-        .copy_src_layout_count = ignored.len,
-        .p_copy_src_layouts = &ignored,
-        .copy_dst_layout_count = layouts.len,
-        .p_copy_dst_layouts = &layouts,
-    });
-    var properties: vk.PhysicalDeviceProperties2 = .{ .p_next = &copy, .properties = undefined };
-    device.instance.getPhysicalDeviceProperties2(device.physical_device, &properties);
-    return std.mem.findScalar(
-        vk.ImageLayout,
-        layouts[0..copy.copy_dst_layout_count],
-        sync.ImageUse.sampled.layout(.of(device.capabilities)),
-    ) != null;
-}
-
 /// Whether `CommandBuffer.generateMips` works for images of `format`. Integer, depth and compressed formats cannot.
 pub fn canGenerateMips(device: *const Device, format: vk.Format) bool {
     const features = formatFeatures(device, format);
@@ -252,10 +195,6 @@ pub fn formatFeatures(device: *const Device, format: vk.Format) vk.FormatFeature
     var properties: vk.FormatProperties2 = .{ .p_next = &features, .format_properties = undefined };
     device.instance.getPhysicalDeviceFormatProperties2(device.physical_device, format, &properties);
     return features.optimal_tiling_features;
-}
-
-fn cpuTransition(self: *const Image, from: vk.ImageLayout, to: vk.ImageLayout) vk.HostImageLayoutTransitionInfo {
-    return .{ .image = self.handle, .old_layout = from, .new_layout = to, .subresource_range = self.range() };
 }
 
 fn checkSupport(device: *const Device, info: *const vk.ImageCreateInfo) Error!void {
